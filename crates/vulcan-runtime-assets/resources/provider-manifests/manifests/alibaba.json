@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "alibaba",
-  "revision": 35,
-  "published_at": "2026-11-16T10:41:05Z",
+  "revision": 36,
+  "published_at": "2026-11-25T05:41:12Z",
   "engine_contract": {
     "minimum_manifest_engine": 1,
     "required_protocol_profiles": [
@@ -68,7 +68,6 @@
         "discovery_kind": "manifest_static",
         "models": [
           { "model_id": "qwen4-max", "display_name": "Qwen4 Max" },
-          { "model_id": "qwen4-max-preview", "display_name": "Qwen4.0 Max Preview" },
           { "model_id": "qwen3.8-max", "display_name": "Qwen3.8 Max" },
           { "model_id": "qwen3.8-flash", "display_name": "Qwen3.8 Flash" },
           { "model_id": "qwen3.7-max", "display_name": "Qwen3.7 Max" },
@@ -184,7 +183,6 @@
         "discovery_kind": "manifest_static",
         "models": [
           { "model_id": "qwen4-max", "display_name": "Qwen4 Max" },
-          { "model_id": "qwen4-max-preview", "display_name": "Qwen4.0 Max Preview" },
           { "model_id": "qwen3.8-max", "display_name": "Qwen3.8 Max" },
           { "model_id": "qwen3.8-flash", "display_name": "Qwen3.8 Flash" },
           { "model_id": "qwen3.7-max", "display_name": "Qwen3.7 Max" },
@@ -300,7 +298,6 @@
         "discovery_kind": "manifest_static",
         "models": [
           { "model_id": "qwen4-max", "display_name": "Qwen4 Max" },
-          { "model_id": "qwen4-max-preview", "display_name": "Qwen4.0 Max Preview" },
           { "model_id": "qwen3.8-max", "display_name": "Qwen3.8 Max" },
           { "model_id": "qwen3.7-max", "display_name": "Qwen3.7 Max" },
           { "model_id": "qwen3.7-plus", "display_name": "Qwen3.7 Plus" },
@@ -408,7 +405,6 @@
         "discovery_kind": "manifest_static",
         "models": [
           { "model_id": "qwen4-max", "display_name": "Qwen4 Max" },
-          { "model_id": "qwen4-max-preview", "display_name": "Qwen4.0 Max Preview" },
           { "model_id": "qwen3.8-max", "display_name": "Qwen3.8 Max" },
           { "model_id": "qwen3.7-max", "display_name": "Qwen3.7 Max" },
           { "model_id": "qwen3.7-plus", "display_name": "Qwen3.7 Plus" },
@@ -1231,39 +1227,6 @@
         }
       },
       "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen4-max"
-    },
-    {
-      "rule_id": "alibaba-qwen4-max-preview",
-      "scope": {
-        "service_entry_ids": [
-          "token-plan-personal-cn",
-          "token-plan-personal-global",
-          "token-plan-team-cn",
-          "token-plan-team-global"
-        ],
-        "credential_profile_ids": []
-      },
-      "matcher": {
-        "kind": "exact",
-        "value": "qwen4-max-preview"
-      },
-      "core_model_ref": "qwen4-max-preview",
-      "supported_protocols": [
-        "openai-chat-completions.v1",
-        "openai-responses.v1",
-        "anthropic-messages.v1"
-      ],
-      "capabilities": {
-        "structured_output": "json_schema",
-        "evidence_revision": "alibaba.token-plan.qwen4-max-preview.2026-11-11"
-      },
-      "protocol_capabilities": {
-        "openai-responses.v1": {
-          "input_resources": ["image"],
-          "evidence_revision": "alibaba.token-plan.qwen4-max-preview.2026-11-11"
-        }
-      },
-      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen-structured-output"
     },
     {
       "rule_id": "alibaba-qwen3-8-max",
@@ -12677,8 +12640,8 @@
         "note": "All five configured Qwen Responses models were live-tested with enable_thinking=false and with all six explicit efforts. Qwen3.6 Flash returned JSON objects but did not enforce the test schema."
       },
       {
-        "url": "https://help.aliyun.com/zh/model-studio/qwen-structured-output",
-        "note": "Beijing Personal Qwen4 Max Preview enforced strict JSON Schema on Chat Completions, Responses and Messages in streaming tests with thinking disabled on 2026-11-11. The Beijing and Singapore Personal and Team editions list the same preview model."
+        "url": "https://help.aliyun.com/zh/model-studio/token-plan-product-updates",
+        "note": "Token Plan retired the standalone Qwen4 Max preview at 10:00 UTC+8 on 2026-11-25. Requests using the old model ID are routed to qwen4-max by the provider."
       },
       {
         "url": "https://help.aliyun.com/zh/model-studio/deep-thinking",
@@ -12686,7 +12649,7 @@
       },
       {
         "url": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-        "note": "The formal Qwen4 Max supports Chat Completions, Responses, and Messages. The official Personal and Team Token Plan inventories list qwen4-max beside Preview. The Responses API takes image input; its video input is limited to the explicitly documented Omni route."
+        "note": "The formal Qwen4 Max supports Chat Completions, Responses, and Messages. The official Personal and Team Token Plan inventories list qwen4-max. The Responses API takes image input; its video input is limited to the explicitly documented Omni route."
       },
       {
         "url": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",

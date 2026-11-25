@@ -263,7 +263,7 @@ fn alibaba_qwen4_token_plan_projects_schema_with_thinking_disabled() {
     // Exercise the same request on each entry and protocol.
     // 在每个入口和协议上执行同一份请求。
     let mut request = minimal_request();
-    request.model_id = String::from("qwen4-max-preview");
+    request.model_id = String::from("qwen4-max");
     request.reasoning_effort = Some(ReasoningEffort::None);
     request.structured_output = StructuredOutputPolicy::JsonSchema {
         name: String::from("result"),
@@ -285,7 +285,7 @@ fn alibaba_qwen4_token_plan_projects_schema_with_thinking_disabled() {
         let declared_model = manifest.catalog_models[entry_id]
             .iter()
             .find(|model| model.model_id == request.model_id)
-            .expect("the Qwen4 Token Plan preview entitlement may have changed upstream");
+            .expect("the formal Qwen4 Token Plan entitlement may have changed upstream");
         // Each protocol has its own location for the same Schema.
         // 同一份 Schema 在每种协议中的位置不同。
         for (protocol, schema_path) in [
@@ -354,8 +354,8 @@ fn alibaba_qwen4_max_formal_token_plan_resolves_and_encodes_official_efforts() {
         .get("alibaba")
         .expect("Alibaba manifest must exist");
     let client = projection_test_client();
-    // The stable model ID must reach the wire independently of Preview.
-    // 正式版模型 ID 独立于预览版传入请求。
+    // The stable model ID must reach the wire on every supported protocol.
+    // 每条受支持的协议都必须将正式版模型 ID 写入请求。
     let mut request = minimal_request();
     request.model_id = String::from("qwen4-max");
 
