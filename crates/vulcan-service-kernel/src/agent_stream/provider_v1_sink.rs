@@ -2578,19 +2578,19 @@ impl ProviderV1StreamSink {
         Ok(())
     }
 
-    /// Appends one ordered reasoning delta to the in-memory V1 semantic event.
-    /// 把一条有序思考增量追加到内存 V1 语义事件。
+    /// Projects one reasoning delta while the V1 reasoning phase is open.
+    /// 在 V1 思考阶段仍开放时投影一条思考增量。
     ///
     /// # Parameters
     /// 参数
-    /// `delta` is the exact Provider fragment, `display_only` marks a provider summary that is
-    /// recorded but never replayed, and `now_ms` is its host observation time.
-    /// `delta` 是精确 Provider 片段，`display_only` 标记记录但绝不重放的供应商摘要，`now_ms` 是宿主观测时间。
+    /// `delta` is the exact Provider fragment, `display_only` marks a summary for display,
+    /// and `now_ms` is its host observation time.
+    /// `delta` 是精确供应商片段，`display_only` 标记仅用于展示的摘要，`now_ms` 是宿主观测时间。
     ///
     /// # Returns
     /// 返回值
-    /// Returns after the authoritative in-memory event contains the complete accumulated text.
-    /// 在权威内存事件包含完整累积正文后返回。
+    /// Returns after the event is updated, or immediately when the text phase has begun.
+    /// 更新事件后返回，正文阶段已开始时直接返回。
     pub(crate) fn append_reasoning_delta(
         &mut self,
         delta: &str,
@@ -2603,6 +2603,12 @@ impl ProviderV1StreamSink {
             .ok_or(ProviderV1SinkError::RequestNotActive)?;
         if active.pending_terminal.is_some() {
             return Err(ProviderV1SinkError::TerminalAlreadyPending);
+        }
+        // The first persisted text seals the V1 reasoning event. The transport separately retains
+        // the Provider's ordered replay content, including reasoning received after that boundary.
+        // 首条已记录的正文封口 V1 思考事件。传输层独立保留供应商原顺序的重放内容，包括此后到达的可重放思考。
+        if active.assistant_text_seq.is_some() {
+            return Ok(());
         }
         let mut next_text = active.reasoning_text.clone();
         next_text.push_str(delta);

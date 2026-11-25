@@ -1326,6 +1326,91 @@ async fn summary_reasoning_delta_marks_the_event_display_only() {
     assert!(reasoning.display_only);
 }
 
+/// Verifies that reasoning arriving after streamed text leaves the answer and its Provider replay durable.
+/// 验证正文开始流式输出后到达的推理不会妨碍保存答复及其供应商重放数据。
+#[tokio::test]
+async fn late_reasoning_preserves_the_completed_response_and_replay() {
+    // The isolated session is reloaded from the files written by the production terminal path.
+    // 隔离会话从生产终态路径写入的文件重新加载。
+    let (_directory, handle) = published_stored_open_turn();
+    // The sink owns this physical response and all of its projected events.
+    // 此接收器拥有本次物理响应及其全部投影事件。
+    let mut sink = ProviderV1StreamSink::new(
+        Arc::clone(&handle),
+        Arc::new(ProjectResourceCatalogRegistry::default()),
+    );
+    prepare_sink_request(&handle, &mut sink);
+    sink.append_reasoning_delta("initial summary", true, 4)
+        .expect("initial summary delta");
+    sink.append_assistant_delta("Working. ", 5)
+        .expect("streamed commentary");
+    sink.append_reasoning_delta("late summary", true, 6)
+        .expect("summary after commentary must not reject the response");
+    sink.append_reasoning_delta("additional reasoning", false, 6)
+        .expect("reasoning after commentary must not reject the response");
+    sink.append_assistant_delta("Done.", 7)
+        .expect("final answer after late reasoning");
+
+    // The terminal carries the exact replay content independently of the display timeline.
+    // 终态独立于展示时间线携带准确的重放内容。
+    let mut terminal = terminal_facts(0);
+    // The replay retains the reasoning item in the provider's response order.
+    // 重放数据按供应商的响应顺序保留推理项。
+    let replay = terminal
+        .provider_source
+        .as_mut()
+        .and_then(|source| source.replay.as_mut())
+        .expect("provider replay envelope");
+    replay.content = vec![
+        ContentItem::Text {
+            text: "Working. ".into(),
+        },
+        ContentItem::Reasoning {
+            text: "additional reasoning".into(),
+            signature: None,
+        },
+        ContentItem::Text {
+            text: "Done.".into(),
+        },
+    ];
+    // The expected replay is taken from the completed response before it enters storage.
+    // 预期重放数据取自写入存储前的完整响应。
+    let expected_replay = replay.clone();
+    assert_eq!(
+        sink.accept_terminal(terminal)
+            .await
+            .expect("terminal write"),
+        ProviderV1TerminalOutcome::Completed
+    );
+
+    // Reload the persisted session with the same strict reader used after a restart.
+    // 使用应用重启后的严格读取器重新加载持久化会话。
+    let locator = handle.storage_locator().expect("isolated storage locator");
+    // The reload verifies the event ordering and replay fingerprint as well as the saved values.
+    // 重载同时校验事件顺序、重放指纹及保存的字段。
+    let loaded = vulcan_workspace_store::workspace_store::load_session_v1_full(&locator)
+        .expect("reload completed response");
+    assert!(loaded.document.events().iter().any(|event| matches!(
+        &event.event,
+        EventBody::AssistantReasoning(reasoning)
+            if reasoning.text == "initial summary"
+                && reasoning.status == AssistantSemanticStatus::Completed
+                && reasoning.display_only
+    )));
+    assert!(loaded.document.events().iter().any(|event| matches!(
+        &event.event,
+        EventBody::AssistantText(answer)
+            if answer.text == "Working. Done."
+                && answer.status == AssistantSemanticStatus::Completed
+                && answer.provider_source.as_ref().and_then(|source| source.replay.as_ref())
+                    == Some(&expected_replay)
+    )));
+    assert!(loaded.document.events().iter().any(|event| matches!(
+        &event.event,
+        EventBody::ApiStats(stats) if stats.status == ApiCallStatus::Completed
+    )));
+}
+
 /// Keeps literal protocol-looking output byte-for-byte through streaming and storage on a tool-free turn.
 /// 无工具回合从流式输出到存储逐字保留与协议标记相同的原文。
 #[tokio::test]
