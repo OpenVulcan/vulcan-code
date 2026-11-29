@@ -4503,3 +4503,64 @@ fn distinct_turn_count(events: &[ConversationEvent]) -> usize {
     }
     ids.len()
 }
+
+/// Restores a crashed open turn with legacy inline images from disk, accepts Continue, and projects small UI receipts.
+/// 从磁盘恢复包含旧版内嵌图片的崩溃回合，接受继续操作并生成紧凑的界面回执。
+#[test]
+fn legacy_image_history_continues_after_core_restart() {
+    use vulcan_session_core::v1::service_dto::ConversationEventWindowBatch;
+    let (_root, layout) = fresh_layout("legacy-img-continue");
+    let mut document = SessionDocument::new(&layout.session_id, "project-1", "images", 1);
+    let turn = submit_test_root(&mut document, "legacy-image-root", "Inspect canvas.png", 1);
+    let request = ApiRequestSnapshot::new("openai", "gpt-6.2-sol");
+    let api = prepare_api(
+        &mut document,
+        ApiPurposeKind::MainGeneration,
+        request.clone(),
+        2,
+    );
+    let tool = document
+        .prepare_tool(
+            api,
+            RequestStreamId::try_new("legacy-read").unwrap(),
+            "read_media",
+            ToolPayload::try_new(serde_json::json!({"path":"canvas.png"})).unwrap(),
+            Some("legacy-read".into()),
+            3,
+        )
+        .unwrap();
+    document.start_prepared_tool(api, tool, 4).unwrap();
+    let url = format!("data:image/png;base64,{}", "YWJj".repeat(20_000));
+    let receipt = serde_json::json!({"$vulcan_native_media_input":1,"text":"canvas.png","byte_len":60000,"upload":null,"resource":{"id":"native-media:old","kind":"image","media_type":"image/png","source_kind":"inline_data","file_name":"canvas.png","resource_path":"canvas.png","url":url}});
+    document.finish_tool(api,tool,ToolCompletion{output:Some(ToolPayload::try_new(serde_json::json!({"tool_name":"read_media","model_output":receipt.to_string(),"is_error":false})).unwrap()),changeset:None,status:ToolCallStatus::Completed,finished_at_ms:5,external_refs:Vec::new(),generated_resources:Vec::new()}).unwrap();
+    publish_initial(&layout, &document);
+    drop(document);
+    let mut recovered = load_session(&layout).unwrap().document;
+    recovered.project_persisted_interruptions().unwrap();
+    assert!(recovered.open_turn_awaits_continue());
+    let action = ClientActionId::try_new("resume-legacy-images").unwrap();
+    recovered
+        .continue_open_turn(ContinuationRequest::new(action.clone(), "", Vec::new()), 6)
+        .unwrap();
+    let resumed = prepare_api_with_continuation(
+        &mut recovered,
+        ApiPurposeKind::Continue,
+        request,
+        Some(action),
+        7,
+    );
+    assert_ne!(api, resumed);
+    assert_eq!(recovered.active_turn().unwrap().turn_id, turn);
+    let window =
+        ConversationEventWindowBatch::from_events(&layout.session_id, 1, recovered.events());
+    assert!(
+        !serde_json::to_string(&window)
+            .unwrap()
+            .contains("data:image/")
+    );
+    assert!(
+        serde_json::to_string(recovered.events())
+            .unwrap()
+            .contains(&url)
+    );
+}

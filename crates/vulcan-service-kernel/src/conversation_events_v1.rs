@@ -110,7 +110,9 @@ pub(crate) async fn service_session_event_hydration_v1(
         None
     } else {
         optional_registered_handle(&registry, session_id)?
-            .map(|handle| capture_resident_snapshot(&handle))
+            .map(|handle| {
+                capture_resident_snapshot(&handle, persisted.events.first().map(|event| event.seq))
+            })
             .transpose()?
     };
     let revision_frontier = authoritative_revision_frontier(
@@ -125,19 +127,12 @@ pub(crate) async fn service_session_event_hydration_v1(
     } else {
         persisted.older_before_seq
     };
-    let resident = resident.map(|mut snapshot| {
-        if let Some(first_persisted) = persisted.events.first() {
-            let first_seq = first_persisted.seq.value();
-            snapshot
-                .events
-                .retain(|event| event.seq.value() >= first_seq);
-        }
-        snapshot
-    });
+
     // Answer mode visibility follows confirmed storage, even when transcript memory is newer.
     // 即使转录内存更新，回答模式可见性仍跟随已确认存储。
     // Keep the initial picker and subsequent durable updates on the same revision timeline.
     // 首次加载的模型选择和后续持久更新使用同一修订时间线。
+    let durable_next_seq = persisted.state.next_seq;
     let durable_current_request = persisted.state.config.active_request.clone();
     let durable_next_request = persisted.state.config.pending_request.clone();
     let durable_answer_mode = persisted.state.config.answer_mode.clone();
@@ -150,11 +145,15 @@ pub(crate) async fn service_session_event_hydration_v1(
     session_config.pending_request = durable_next_request;
     let open_turn_id =
         open_turn_id.or_else(|| open_turn_id_from_events(&events, open_turn_start_seq));
-    Ok(ConversationEventWindowV1Response::hydration(
-        ConversationEventWindowBatch::from_events(
+    // Only durable, externally pageable history can be deferred to an older page.
+    // 仅可将持久化且具备翻页入口的历史延后到早期页面。
+    let can_page =
+        !snapshot_only && revision_frontier.memory_revision == revision_frontier.durable_revision;
+    let mut response = ConversationEventWindowV1Response::hydration(
+        ConversationEventWindowBatch::from_owned_events(
             session_id.to_string(),
             window_generation,
-            &events,
+            events,
         ),
         older_before_seq,
         open_turn_id,
@@ -165,7 +164,11 @@ pub(crate) async fn service_session_event_hydration_v1(
             durable_dedicated.as_ref(),
         ),
         revision_frontier,
-    ))
+    );
+    if can_page {
+        response.page_by_bytes(durable_next_seq);
+    }
+    Ok(response)
 }
 
 /// Resolves either an indexed live session or one exact embedded TaskSession snapshot locator.
@@ -243,11 +246,11 @@ pub(crate) async fn service_session_event_page_v1(
         .load_event_window_before(before_seq, CONVERSATION_EVENT_WINDOW_V1_TURN_LIMIT)
         .map_err(|error| format!("failed to load V1 event history page: {error}"))?;
     require_window_generation(request.window_generation, page.state.segment_generation)?;
-    Ok(ConversationEventWindowV1Response::historical_page(
-        ConversationEventWindowBatch::from_events(
+    let mut response = ConversationEventWindowV1Response::historical_page(
+        ConversationEventWindowBatch::from_owned_events(
             session_id.to_string(),
             page.state.segment_generation,
-            &page.events,
+            page.events,
         ),
         page.older_before_seq,
         ConversationSessionConfigV1::from_session_config(
@@ -255,7 +258,9 @@ pub(crate) async fn service_session_event_page_v1(
             &page.state.access,
             page.state.dedicated.as_ref(),
         ),
-    ))
+    );
+    response.page_by_bytes(page.state.next_seq);
+    Ok(response)
 }
 
 /// Loads a duplicate-safe reconnect delta beginning at the last confirmed seq
@@ -290,7 +295,7 @@ pub(crate) async fn service_session_event_reconnect_v1(
         &persisted_state.config,
     ));
     let resident = optional_registered_handle(&registry, session_id)?
-        .map(|handle| capture_resident_snapshot(&handle))
+        .map(|handle| capture_resident_snapshot(&handle, None))
         .transpose()?;
     let revision_frontier = authoritative_revision_frontier(
         registry.service_epoch(),
@@ -402,10 +407,10 @@ pub(crate) async fn service_session_event_reconnect_v1(
     let (_, events, _, _, _) =
         merge_persisted_with_resident(persisted_state, persisted_events, resident, "reconnect")?;
     ConversationEventReconnectV1Response::recovery(
-        ConversationEventWindowBatch::from_events(
+        ConversationEventWindowBatch::from_owned_events(
             session_id.to_string(),
             request.window_generation,
-            &events,
+            events,
         ),
         registry.service_epoch(),
         request.last_confirmed_memory_revision,
@@ -659,13 +664,21 @@ pub(crate) fn optional_registered_handle(
 
 /// Captures one immutable read snapshot from the sole active handle.
 /// 从唯一活动句柄捕获一份不可变读取快照。
-fn capture_resident_snapshot(handle: &SessionHandle) -> Result<ResidentEventSnapshot, String> {
+fn capture_resident_snapshot(
+    handle: &SessionHandle,
+    first_seq: Option<Seq>,
+) -> Result<ResidentEventSnapshot, String> {
     handle
         .read(|document| ResidentEventSnapshot {
             window_generation: document.segment_generation(),
             memory_revision: document.memory_revision(),
             durable_revision: document.durable_revision(),
-            events: document.events().to_vec(),
+            events: {
+                let events = document.events();
+                let first =
+                    first_seq.map_or(0, |seq| events.partition_point(|event| event.seq < seq));
+                events[first..].to_vec()
+            },
             open_turn_id: document.active_turn().map(|turn| turn.turn_id),
             open_turn_start_seq: document.active_turn().map(|turn| turn.start_seq),
             config: document.metadata.config.clone(),

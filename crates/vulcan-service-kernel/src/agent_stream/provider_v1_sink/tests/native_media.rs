@@ -547,3 +547,196 @@ async fn model_switch_preserves_visible_history_and_tool_results()
     );
     Ok(())
 }
+
+/// Reopens a legacy read and two immutable receipts after the same source path changes.
+/// 重建一次旧版读图和同路径的两次新版回执，并检查每轮投递的像素。
+#[tokio::test]
+async fn native_media_resume_overwritten_image_uses_latest_pixels()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (context, facts, candidate, mut snapshot, _, project) = native_read_fixture().await?;
+    let registry = ProjectResourceCatalogRegistry::default();
+    let path = project.path().join("canvas.png");
+    snapshot.project_directory = project.path().to_owned();
+    snapshot.items.clear();
+    snapshot.sourced_items.clear();
+    let mut receipts = Vec::new();
+    // Start with the shipped inline representation, then overwrite once and read the new file twice.
+    // 先恢复发行版内嵌记录，再覆盖同名文件并重复读取新版。
+    for step in 0..3 {
+        if step < 2 {
+            let canvas = image::RgbImage::from_fn(160, 160, |x, y| {
+                let (x, y) = (x as i32 - 80, y as i32 - 80);
+                if step == 0 && x * x + y * y < 48 * 48 {
+                    image::Rgb([240, 24, 24])
+                } else if step == 1 && (-53..=48).contains(&y) && x.abs() * 2 <= y + 53 {
+                    image::Rgb([15, 50, 240])
+                } else {
+                    image::Rgb([255u8, 255, 255])
+                }
+            });
+            canvas.save(&path)?;
+        }
+        let bytes = std::fs::read(&path)?;
+        let url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&bytes));
+        let call_id = format!("read-{step}");
+        let tool_id = ToolCallId::try_new(step + 1)?;
+        let envelope = json!({"$vulcan_native_media_input":1,"text":"Read canvas.png","byte_len":bytes.len(),"upload":null,
+            "resource":{"id":"native-media-v1","kind":"image","media_type":"image/png","source_kind":"inline_data","file_name":"canvas.png","resource_path":"canvas.png","url":url}});
+        let legacy = ToolPayload::try_new(
+            json!({"tool_call_id":call_id,"tool_name":"read_media","model_output":envelope.to_string(),"host_result":null,"is_error":false}),
+        )?;
+        // Register every version, but deliberately replay the first as an old inline event after reopening.
+        // 所有版本都登记，重开时刻意按发行版内嵌事件的格式重放第一张图。
+        let stored = native_images::persist(&registry, project.path(), legacy.clone())?;
+        let json = serde_json::to_value(&stored)?;
+        assert!(!json.to_string().contains("data:image/"));
+        let id = native_images::snapshot_id("read_media", &json)?.expect("registered image");
+        receipts.push((id, bytes.len() as u64, url.clone()));
+        let receipt = if step == 0 {
+            legacy
+        } else {
+            serde_json::from_value(json)?
+        };
+        let items = [
+            ProjectedItem::AssistantText {
+                text: String::new(),
+                reasoning: None,
+                provider_source: None,
+                tool_calls: vec![vulcan_session_core::v1::projection::ProjectedToolCall {
+                    tool_call_id: tool_id,
+                    provider_tool_call_id: Some(call_id.clone()),
+                    tool_name: "read_media".into(),
+                    input: ToolPayload::try_new(json!({"path":"canvas.png"}))?,
+                }],
+            },
+            ProjectedItem::ToolResult {
+                tool_call_id: tool_id,
+                provider_tool_call_id: Some(call_id),
+                tool_name: "read_media".into(),
+                status: ToolCallStatus::Completed,
+                output: receipt,
+            },
+        ];
+        for item in items {
+            let seq = Seq::try_new(snapshot.items.len() as u64 + 1)?;
+            snapshot.items.push(item.clone());
+            snapshot.sourced_items.push(
+                vulcan_session_core::v1::projection::SourcedProjectedItem {
+                    source_from_seq: seq,
+                    source_to_seq: seq,
+                    user_prompt_parameters: None,
+                    item,
+                },
+            );
+            snapshot.through_seq = seq;
+        }
+        let prepared = rebuild_provider_transport_candidate(
+            snapshot.clone(),
+            &facts,
+            candidate.clone(),
+            Default::default(),
+        )?;
+        let wire = vulcan_llm_core::ProtocolRegistry::first_batch()?
+            .require(&context.execution.route.protocol_route.protocol_profile_id)?
+            .encode(&prepared.transport.exact_request)?;
+        let body = serde_json::to_string(&wire.body)?;
+        assert_eq!(body.matches("data:image/").count(), 1);
+        assert!(body.contains(&url));
+    }
+    let [original, overwritten, reread] = receipts.as_slice() else {
+        panic!("expected three reads");
+    };
+    assert_ne!(original.0, overwritten.0);
+    assert_eq!(overwritten, reread);
+    std::fs::remove_file(path)?;
+    assert_eq!(
+        native_images::inline_url(
+            project.path(),
+            &load_project_resource_catalog(project.path())?,
+            original.0,
+            "image/png",
+            original.1
+        )?,
+        original.2
+    );
+    Ok(())
+}
+
+/// Settles repeated read_media calls through the actual sink and reloads their on-disk tool results.
+/// 通过真实工具完成入口处理重复读图，再从磁盘加载两条工具结果验证字节存储位置。
+#[tokio::test]
+async fn native_media_tool_completion_persists_only_image_receipts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let (_directory, handle) = published_stored_open_turn();
+    let locator = handle.storage_locator()?;
+    let project = locator.project_directory();
+    let mut sink = ProviderV1StreamSink::new(
+        Arc::clone(&handle),
+        Arc::new(ProjectResourceCatalogRegistry::default()),
+    );
+    prepare_sink_request(&handle, &mut sink);
+    sink.active
+        .as_mut()
+        .expect("active request")
+        .project_directory = project.clone();
+    sink.accept_terminal(terminal_facts(2)).await?;
+    let reads = ["read-one", "read-two"]
+        .map(|id| recovery_request(id, "read_media", json!({"path":"canvas.png"})));
+    sink.apply_tool_boundary(
+        &ToolExecutionRecoveryBoundary::BatchPrepared(reads.to_vec()),
+        9,
+    )
+    .await?;
+    let encoded = "YWJj".repeat(20_000);
+    let envelope = json!({"$vulcan_native_media_input":1,"text":"canvas.png","byte_len":60000,"upload":null,"resource":{"id":"native-media:v1","kind":"image","media_type":"image/png","source_kind":"inline_data","file_name":"canvas.png","resource_path":"canvas.png","url":format!("data:image/png;base64,{encoded}")}});
+    for read in reads {
+        sink.apply_tool_boundary(
+            &ToolExecutionRecoveryBoundary::Started {
+                request: read.request.clone(),
+                binding_fingerprint: read.binding_fingerprint,
+            },
+            10,
+        )
+        .await?;
+        sink.apply_tool_boundary(
+            &ToolExecutionRecoveryBoundary::Finished(ToolInvocationResult {
+                tool_call_id: read.request.tool_call_id,
+                tool_name: read.request.tool_name,
+                model_output: envelope.to_string(),
+                host_result: None,
+                is_error: false,
+            }),
+            11,
+        )
+        .await?;
+    }
+    let disk = vulcan_workspace_store::workspace_store::load_session_v1_full(&locator)?;
+    let mut ids = Vec::new();
+    for event in disk.document.events() {
+        if let EventBody::ToolCall(read) = &event.event
+            && read.tool_name == "read_media"
+        {
+            let receipt = serde_json::to_value(read.output.as_ref().expect("durable tool result"))?;
+            assert!(!receipt.to_string().contains("data:image/"));
+            ids.push(
+                native_images::snapshot_id(&read.tool_name, &receipt)?
+                    .expect("durable image locator"),
+            );
+        }
+    }
+    let [first, second] = ids.as_slice() else {
+        panic!("expected two durable image reads")
+    };
+    assert_eq!(first, second);
+    assert_eq!(
+        native_images::inline_url(
+            &project,
+            &load_project_resource_catalog(&project)?,
+            *second,
+            "image/png",
+            60000
+        )?,
+        format!("data:image/png;base64,{encoded}")
+    );
+    Ok(())
+}

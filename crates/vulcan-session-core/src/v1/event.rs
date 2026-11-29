@@ -745,6 +745,44 @@ pub struct GeneratedResourceRef {
 pub struct ToolPayload(serde_json::Value);
 
 impl ToolPayload {
+    /// Moves the validated object into a host-owned transformation without serializing a second copy.
+    /// 将已验证的对象移交宿主转换，避免序列化出第二份副本。
+    pub fn into_value(self) -> serde_json::Value {
+        self.0
+    }
+
+    /// Builds a metadata-only copy of a legacy inline image for UI and controller history. The exact Provider replay reads the original event.
+    /// 为界面和控制器历史构造仅含元数据的旧版内嵌图片回执，精确的供应商重放仍读取原事件。
+    pub fn image_receipt_without_pixels(&self) -> Option<Self> {
+        let text = self.string_argument("model_output")?;
+        if !text.contains("data:image/") {
+            return None;
+        }
+        let mut receipt: serde_json::Value = serde_json::from_str(text).ok()?;
+        if receipt.get("$vulcan_native_media_input")?.as_u64()? != 1
+            || receipt.pointer("/resource/kind")?.as_str()? != "image"
+            || receipt.pointer("/resource/source_kind")?.as_str()? != "inline_data"
+        {
+            return None;
+        }
+        receipt
+            .get_mut("resource")?
+            .as_object_mut()?
+            .remove("url")?;
+        let mut wrapper: serde_json::Map<_, _> = self
+            .0
+            .as_object()?
+            .iter()
+            .filter(|(field, _)| field.as_str() != "model_output")
+            .map(|(field, value)| (field.clone(), value.clone()))
+            .collect();
+        wrapper.insert(
+            "model_output".into(),
+            serde_json::Value::String(receipt.to_string()),
+        );
+        Some(Self(serde_json::Value::Object(wrapper)))
+    }
+
     /// Reads a documented top-level string argument by its exact name.
     /// 按精确名称读取有协议定义的顶层字符串参数。
     pub fn string_argument(&self, name: &str) -> Option<&str> {

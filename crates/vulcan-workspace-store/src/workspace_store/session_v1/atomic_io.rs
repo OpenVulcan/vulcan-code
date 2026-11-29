@@ -47,6 +47,16 @@ pub fn write_file_atomic(
     encoded: &[u8],
     artifact_kind: &str,
 ) -> Result<(), SessionV1Error> {
+    write_file_atomic_with(path, artifact_kind, |file| file.write_all(encoded))
+}
+
+/// Publishes a staged file after the supplied writer and durable sync have succeeded.
+/// 在给定写入函数与持久化同步成功后发布暂存文件。
+pub(super) fn write_file_atomic_with(
+    path: &Path,
+    artifact_kind: &str,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
+) -> Result<(), SessionV1Error> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             SessionV1Error::io(parent, format!("create parent directory: {error}"))
@@ -67,7 +77,7 @@ pub fn write_file_atomic(
         if should_fail_io(WriteStage::WriteAll, path, artifact_kind) {
             return Err(std::io::Error::other("injected write_all failure"));
         }
-        staged_file.write_all(encoded)?;
+        write(&mut staged_file)?;
         if should_fail_io(WriteStage::SyncAll, path, artifact_kind) {
             return Err(std::io::Error::other("injected sync_all failure"));
         }

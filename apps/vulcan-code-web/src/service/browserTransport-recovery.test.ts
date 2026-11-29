@@ -63,7 +63,7 @@ it("recovers completion after the replacement socket opens, not after discovery 
   // The backend completes while no socket can deliver its terminal event.
   // 后台在没有套接字可以传递终态事件时完成任务。
   let serverState = "editing +51";
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: true, result: serverState }))));
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ok: true, result: serverState })));
   // Recovery follows the same one-disconnect/one-connected gate as the workbench owner.
   // 恢复遵循与工作台归属方相同的一次断线、一次 connected 门控。
   const transport = new BrowserServiceTransport();

@@ -731,6 +731,33 @@ async fn native_media_replay_respects_current_model_and_user_budget() {
             .unwrap()
             .contains("combined encoded files")
     );
+    // Lowering the single-image limit must also reject previously admitted inline reads on Continue.
+    // 调低单图上限后，继续会话也必须拒绝以前已获准内嵌的图片。
+    let mut limited = selection.clone();
+    limited
+        .media_delivery_policy
+        .conversation
+        .image
+        .without_upload_max_bytes = 2;
+    let limited_context = ProviderRequestMediaContext {
+        execution: Arc::new(
+            runtime
+                .resolve_execution_from_frozen_selection(limited)
+                .await
+                .unwrap(),
+        ),
+        session_scope_id: "s".into(),
+        tool_names: Vec::new(),
+    };
+    let mut replay = vec![result_message("previous-read", output.clone())];
+    project_native_media_messages(&mut replay, Some(&limited_context)).unwrap();
+    assert!(
+        !replay
+            .iter()
+            .flat_map(|message| &message.content)
+            .any(|part| matches!(part, ContentItem::Resource { .. }))
+    );
+
     // A subsequent text-only model must not receive historical image bytes.
     // 后续纯文本模型不能接收历史图片字节。
     let mut text_selection = selection;
@@ -904,4 +931,68 @@ async fn native_media_reader_enforces_frozen_constraints_and_limits() {
         ResourceKind::Image,
         "image/jpeg"
     ));
+}
+
+/// Reads two versions of the same local file and projects only the pixels observed on the second read.
+/// 通过真实读图工具读取同名文件的两个版本，并验证投递的像素来自第二次读取。
+#[tokio::test]
+async fn native_media_rereads_overwritten_file_before_replay() {
+    let (runtime, _, selection) = fixture(vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("canvas.png");
+    let context = ProviderRequestMediaContext {
+        execution: Arc::new(
+            runtime
+                .resolve_execution_from_frozen_selection(selection.clone())
+                .await
+                .unwrap(),
+        ),
+        session_scope_id: "s".into(),
+        tool_names: vec![],
+    };
+    let mut messages = Vec::new();
+    for color in [[255u8, 0, 0], [0, 0, 255]] {
+        image::RgbImage::from_pixel(8, 8, image::Rgb(color))
+            .save(&path)
+            .unwrap();
+        let result = tool::read_media(
+            runtime.clone(),
+            selection.clone(),
+            None,
+            None,
+            "s",
+            json!({"path":path}),
+        )
+        .await
+        .unwrap();
+        messages.push(result_message(
+            &format!("read-{}", messages.len()),
+            result.model_output,
+        ));
+    }
+    project_native_media_messages(&mut messages, Some(&context)).unwrap();
+    let images: Vec<_> = messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter_map(|item| match item {
+            ContentItem::Resource { resource } => resource.url.as_deref(),
+            _ => None,
+        })
+        .collect();
+    let [latest] = images.as_slice() else {
+        panic!("expected one admitted image version")
+    };
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        latest.strip_prefix("data:image/png;base64,").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        image::load_from_memory(&bytes)
+            .unwrap()
+            .into_rgb8()
+            .get_pixel(0, 0)
+            .0,
+        [0, 0, 255]
+    );
 }

@@ -304,10 +304,22 @@ export class BrowserServiceTransport implements ServiceTransport {
       const refreshedBaseUrl = await this.resolveBaseUrl();
       response = await this.fetchRpc(refreshedBaseUrl, method, params, options);
     }
-    if (!response.ok) {
-      throw new Error(`Browser service RPC failed with HTTP ${response.status}.`);
+    if (response.status === 413) {
+      throw new BrowserServiceRpcError("request_body_too_large", `RPC ${method} exceeded the Core request size limit (HTTP 413).`);
     }
-    const payload = await response.json() as BrowserServiceRpcResponse<T>;
+    if (!response.ok) {
+      throw new Error(`Browser service RPC ${method} failed with HTTP ${response.status}.`);
+    }
+    const contentType = response.headers.get("content-type")?.split(";")[0].trim();
+    if (contentType !== "application/json") {
+      throw new BrowserServiceRpcError("invalid_rpc_content_type", `RPC ${method} expected JSON, received ${contentType || "no Content-Type"} (HTTP ${response.status}).`);
+    }
+    let payload: BrowserServiceRpcResponse<T>;
+    try {
+      payload = await response.json() as BrowserServiceRpcResponse<T>;
+    } catch (error) {
+      throw new BrowserServiceRpcError("invalid_rpc_response", `RPC ${method} returned incomplete or invalid JSON (HTTP ${response.status}): ${error instanceof Error ? error.name : "response read failed"}.`);
+    }
     if (!payload.ok) {
       if (!payload.error) {
         throw new BrowserServiceRpcError("invalid_rpc_response", "Browser service RPC failure is missing its error envelope.");

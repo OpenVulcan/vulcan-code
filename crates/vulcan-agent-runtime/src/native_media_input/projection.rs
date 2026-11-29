@@ -1,5 +1,5 @@
-//! Side-effect-free native media projection shared by V1 dispatch, capture and compaction.
-//! V1分派、捕获及压缩共享的无副作用原生媒体投影。
+//! Native media admission and ordered projection for V1 dispatch and compaction.
+//! V1 请求和上下文压缩共用的原生媒体准入与有序投影。
 
 use super::*;
 use crate::agent_runtime::events::ProviderRequestMediaContext;
@@ -20,95 +20,132 @@ pub fn project_native_media_messages(
     messages: &mut Vec<AiMessage>,
     context: Option<&ProviderRequestMediaContext>,
 ) -> Result<(), String> {
-    // Find exact marked tool outputs before requiring a media execution in text-only fixtures.
-    // 在纯文本夹具中要求媒体执行之前，先查找精确标记的工具输出。
-    let mut has_media = false;
-    for message in messages.iter() {
-        for item in &message.content {
-            if let ContentItem::ToolResult { result } = item
-                && let Some(text) = result.content.as_str()
-                && parse_envelope(text)?.is_some()
-            {
-                has_media = true;
-            }
-        }
-    }
-    if !has_media {
-        return Ok(());
-    }
-    // Native output cannot be sent under guessed default model capabilities.
-    // 原生输出不能在猜测的默认模型能力下发送。
-    let context = context.ok_or("Native media tool results require the frozen model execution.")?;
-    // User attachments already have authoritative first-delivery decisions; tool media cannot displace them.
-    // 用户附件已有权威首次投递决定；工具媒体不能挤占它们。
-    let mut policy = context.execution.media_delivery_policy;
-    // Count already prepared inline resources without allocating another decoded copy.
-    // 计算已准备内联资源大小，不再分配解码副本。
-    let mut reserved = 0u64;
-    for message in messages.iter() {
-        for item in &message.content {
-            if let ContentItem::Resource { resource } = item
-                && resource.source_kind == ResourceSourceKind::InlineData
-            {
-                reserved = reserved
-                    .checked_add(inline_data(resource)?.len() as u64)
-                    .ok_or("Native media encoded budget overflow.")?;
-            }
-        }
-    }
-    policy.conversation.max_total_encoded_bytes = policy
-        .conversation
-        .max_total_encoded_bytes
-        .saturating_sub(reserved);
-    // Tool results share one request-local allocation in canonical order.
-    // 工具结果按规范顺序共享一份请求局部分配量。
-    let mut planner = MediaDeliveryPlanner::new(policy, MediaDeliveryPurpose::Conversation)?;
-    // Build an atomic replacement so a malformed later envelope leaves the original messages untouched.
-    // 构建原子替换，使后续畸形信封不会留下部分修改的原消息。
-    let mut projected = Vec::with_capacity(messages.len());
-    // Media is delayed until every adjacent result has satisfied its original tool call.
-    // 媒体延迟到所有相邻结果均满足原工具调用之后。
-    let mut pending = Vec::new();
-    // Per-message modality counts cover all media merged into the synthetic user message.
-    // 逐消息模态数量覆盖合并到合成用户消息中的全部媒体。
-    let mut counts = std::collections::BTreeMap::<ResourceKind, u64>::new();
-    for mut message in messages.clone() {
+    project_with_image_snapshots(messages, context, |_, _, _| {
+        Err("Native image snapshot has no owning session.".into())
+    })
+}
+
+/// Rewrites messages for the frozen context; resolve receives the original message index, MIME and size of each admitted snapshot.
+/// 根据冻结上下文重建消息，仅对准入的快照向解析函数传入原消息位置、媒体类型和字节数。
+/// Returns validation or storage errors before changing the caller's messages.
+/// 校验或读取失败时返回错误并保留调用方原消息。
+pub fn project_with_image_snapshots(
+    messages: &mut Vec<AiMessage>,
+    context: Option<&ProviderRequestMediaContext>,
+    mut resolve: impl FnMut(usize, &str, u64) -> Result<String, String>,
+) -> Result<(), String> {
+    // Parse one legacy tool result at a time. Store only the budgeted resources and short replacement receipts.
+    // 每次只解析一个旧版工具结果，仅保留预算内的资源与简短替代回执。
+    let mut replacements = std::collections::BTreeMap::new();
+    // Ordinary text-only requests never need media configuration.
+    // 仅含文本的请求无需媒体配置。
+    let mut planner = None;
+    // Protocol media counts apply to the consecutive tool-result batch.
+    // 协议数量限制按连续的工具结果批次计算。
+    let mut counts = std::collections::BTreeMap::new();
+    // Each source path contributes pixels only from its latest successful read.
+    // 每个来源路径仅由最近一次成功读取贡献像素。
+    let mut seen_paths = std::collections::BTreeSet::new();
+    for (message_index, message) in messages.iter().enumerate().rev() {
         if message.role != MessageRole::Tool {
-            flush_media(&mut projected, &mut pending);
             counts.clear();
         }
-        for item in &mut message.content {
-            if let ContentItem::ToolResult { result } = item
-                && let Some(text) = result.content.as_str()
-                && let Some(envelope) = parse_envelope(text)?
+        for (item_index, item) in message.content.iter().enumerate().rev() {
+            let ContentItem::ToolResult { result } = item else {
+                continue;
+            };
+            let Some(text) = result.content.as_str() else {
+                continue;
+            };
+            let Some(envelope) = parse_envelope(text)? else {
+                continue;
+            };
+            let context =
+                context.ok_or("Native media tool results require the frozen model execution.")?;
+            let active_planner = match &mut planner {
+                Some(active) => active,
+                slot => slot.insert(replay_planner(messages, context)?),
+            };
+            // The original content position preserves tool/result ordering after reverse admission.
+            // 记录原内容位置，以便逆序准入后还原调用和结果顺序。
+            let position = (message_index, item_index);
+            if result.is_error {
+                replacements.insert(
+                    position,
+                    (
+                        String::from("Media tool failed; content was not attached."),
+                        None,
+                    ),
+                );
+                continue;
+            }
+            // A later successful read supersedes this path even when the new pixels exceed the budget.
+            // 后一次成功读取会取代同一路径，即使新版像素超过预算也不能把旧版当作当前图片。
+            if envelope.resource.kind == ResourceKind::Image
+                && envelope.resource.source_kind == ResourceSourceKind::InlineData
+                && let Some(path) = &envelope.resource.resource_path
+                && !seen_paths.insert(path.clone())
             {
-                if result.is_error {
-                    result.content =
-                        Value::String("Media tool failed; content was not attached.".into());
-                    continue;
+                replacements.insert(
+                    position,
+                    (
+                        format!(
+                            "Superseded by a later read of the same image path: {}",
+                            envelope.text
+                        ),
+                        None,
+                    ),
+                );
+                continue;
+            }
+            let count = counts.entry(envelope.resource.kind).or_insert(0u64);
+            let projected = project_envelope(
+                &envelope,
+                context,
+                active_planner,
+                *count + 1,
+                |mime, len| resolve(message_index, mime, len),
+            )?;
+            let replacement = match projected {
+                ContentItem::Resource { resource } => {
+                    *count += 1;
+                    (
+                        String::from(
+                            "Media read completed. Its content follows this tool-result batch for your own understanding.",
+                        ),
+                        Some((
+                            format!("Media from tool call {}: {}", result.call_id, envelope.text),
+                            resource,
+                        )),
+                    )
                 }
-                // Each native item retains a visible association with its original provider call id.
-                // 每项原生内容保留与原供应商调用ID的可见关联。
-                let content = project_envelope(
-                    &envelope,
-                    context,
-                    &mut planner,
-                    counts.get(&envelope.resource.kind).copied().unwrap_or(0) + 1,
-                )?;
-                match content {
-                    ContentItem::Resource { .. } => {
-                        *counts.entry(envelope.resource.kind).or_default() += 1;
-                        pending.push(ContentItem::Text {
-                            text: format!(
-                                "Media from tool call {}: {}",
-                                result.call_id, envelope.text
-                            ),
-                        });
-                        pending.push(content);
-                        result.content = Value::String("Media read completed. Its content follows this tool-result batch for your own understanding.".into());
-                    }
-                    ContentItem::Text { text } => result.content = Value::String(text),
-                    _ => return Err("Invalid native media projection result.".into()),
+                ContentItem::Text { text } => (text, None),
+                _ => return Err("Invalid native media projection result.".into()),
+            };
+            replacements.insert(position, replacement);
+        }
+    }
+    if replacements.is_empty() {
+        return Ok(());
+    }
+    // Commit the projection only after all selected snapshots were verified.
+    // 所选快照全部校验成功后才替换原消息，出错时保持输入完整。
+    let mut projected = Vec::with_capacity(messages.len());
+    // A batch of tool results must finish before its user-role media message.
+    // 同一批工具结果必须先于对应的用户角色媒体消息结束。
+    let mut pending = Vec::new();
+    for (message_index, mut message) in std::mem::take(messages).into_iter().enumerate() {
+        if message.role != MessageRole::Tool {
+            flush_media(&mut projected, &mut pending);
+        }
+        for (item_index, item) in message.content.iter_mut().enumerate() {
+            if let ContentItem::ToolResult { result } = item
+                && let Some((receipt, media)) = replacements.remove(&(message_index, item_index))
+            {
+                result.content = Value::String(receipt);
+                if let Some((text, resource)) = media {
+                    pending.push(ContentItem::Text { text });
+                    pending.push(ContentItem::Resource { resource });
                 }
             }
         }
@@ -117,6 +154,26 @@ pub fn project_native_media_messages(
     flush_media(&mut projected, &mut pending);
     *messages = projected;
     Ok(())
+}
+
+/// Reserves explicit attachments before allocating the remaining conversation budget to tool reads.
+/// 先预留显式附件的字节数，再将剩余会话预算分配给工具读图。
+fn replay_planner(
+    messages: &[AiMessage],
+    context: &ProviderRequestMediaContext,
+) -> Result<MediaDeliveryPlanner, String> {
+    let mut policy = context.execution.media_delivery_policy;
+    for item in messages.iter().flat_map(|message| &message.content) {
+        if let ContentItem::Resource { resource } = item
+            && resource.source_kind == ResourceSourceKind::InlineData
+        {
+            policy.conversation.max_total_encoded_bytes = policy
+                .conversation
+                .max_total_encoded_bytes
+                .saturating_sub(inline_data(resource)?.len() as u64);
+        }
+    }
+    MediaDeliveryPlanner::new(policy, MediaDeliveryPurpose::Conversation)
 }
 
 /// Explains why `resource` was not attached for `reason`, keeping only its source address.
@@ -169,6 +226,7 @@ fn project_envelope(
     context: &ProviderRequestMediaContext,
     planner: &mut MediaDeliveryPlanner,
     count: u64,
+    resolve: impl FnOnce(&str, u64) -> Result<String, String>,
 ) -> Result<ContentItem, String> {
     // The execution is the same authority used by the final wire encoder.
     // 执行对象与最终线上编码器使用相同权威。
@@ -198,27 +256,27 @@ fn project_envelope(
     )?;
     // Original representation determines replay; current soft upload preferences never rewrite it.
     // 原表示决定重放；当前软上传偏好绝不改写它。
+    // A restored inline image on a file-less route must still fit today's single-image limit.
+    // 无文件上传通道的线路恢复内嵌图片时，仍须遵守当前单图限制。
+    if resource.kind == ResourceKind::Image
+        && resource.source_kind == ResourceSourceKind::InlineData
+        && upload.is_none()
+        && envelope.byte_len
+            > execution
+                .media_delivery_policy
+                .conversation
+                .image
+                .without_upload_max_bytes
+    {
+        return Ok(ContentItem::Text {
+            text: unattached_media_text(
+                vulcan_provider_adapters::MediaDeliveryRejection::InlineThreshold,
+                resource,
+            ),
+        });
+    }
     let origin = match (resource.source_kind, &envelope.upload) {
-        (ResourceSourceKind::InlineData, None) => {
-            // Bound decoded allocations by the same shared hard ceiling as fresh media admission.
-            // 使用与新媒体准入相同的共享硬上限限制解码分配。
-            let data = inline_data(resource)?;
-            if data.len() as u64 > vulcan_provider_adapters::MEDIA_INLINE_ENCODED_HARD_LIMIT_BYTES
-                || Some(data.len() as u64)
-                    != vulcan_provider_adapters::media_base64_encoded_len(envelope.byte_len)
-            {
-                return Err("Native inline media size is invalid.".into());
-            }
-            if base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|_| "Native inline media is not valid Base64.")?
-                .len() as u64
-                != envelope.byte_len
-            {
-                return Err("Native inline media size differs from its original content.".into());
-            }
-            MediaDeliveryOrigin::HistoricalInline
-        }
+        (ResourceSourceKind::InlineData, None) => MediaDeliveryOrigin::HistoricalInline,
         (ResourceSourceKind::ProviderFileId | ResourceSourceKind::RemoteUrl, Some(original)) => {
             // Provider-upload references belong to one account, route, model and calling session.
             // 供应商上传引用归属于一个账号、路线、模型及调用会话。
@@ -284,9 +342,33 @@ fn project_envelope(
     )?;
     match decision {
         MediaDeliveryDecision::Inline { .. } | MediaDeliveryDecision::RestoreOriginalUpload => {
-            Ok(ContentItem::Resource {
-                resource: resource.clone(),
-            })
+            let mut resource = resource.clone();
+            if resource.source_kind == ResourceSourceKind::InlineData {
+                if resource.url.is_none() {
+                    resource.url = Some(resolve(mime, envelope.byte_len)?);
+                }
+                // Bound decoded allocations by the same shared hard ceiling as fresh media admission.
+                // 使用与新媒体准入相同的共享硬上限限制解码分配。
+                let data = inline_data(&resource)?;
+                if data.len() as u64
+                    > vulcan_provider_adapters::MEDIA_INLINE_ENCODED_HARD_LIMIT_BYTES
+                    || Some(data.len() as u64)
+                        != vulcan_provider_adapters::media_base64_encoded_len(envelope.byte_len)
+                {
+                    return Err("Native inline media size is invalid.".into());
+                }
+                if base64::engine::general_purpose::STANDARD
+                    .decode(data)
+                    .map_err(|_| "Native inline media is not valid Base64.")?
+                    .len() as u64
+                    != envelope.byte_len
+                {
+                    return Err(
+                        "Native inline media size differs from its original content.".into(),
+                    );
+                }
+            }
+            Ok(ContentItem::Resource { resource })
         }
         MediaDeliveryDecision::Attachment { reason } | MediaDeliveryDecision::Reject { reason } => {
             Ok(ContentItem::Text {

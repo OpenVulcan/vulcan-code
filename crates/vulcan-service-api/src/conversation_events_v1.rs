@@ -345,6 +345,43 @@ impl ConversationEventRevisionFrontierV1 {
 }
 
 impl ConversationEventWindowV1Response {
+    /// Keeps the newest complete turns within a soft serialized event budget; the cursor must be reloadable from disk.
+    /// 按序列化事件字节软上限保留最近的完整回合，游标必须能从磁盘继续读取。
+    pub fn page_by_bytes(&mut self, durable_next_seq: u64) {
+        // One oversized turn stays intact so its open state and Continue action survive hydration.
+        // 单个超大回合保持完整，确保恢复后仍有进行中状态及继续操作。
+        const PAGE_EVENT_BYTES: usize = 4 * 1024 * 1024;
+        let mut bytes = 0usize;
+        let mut start = None;
+        for (index, event) in self.batch.events.iter().enumerate().rev() {
+            bytes = bytes
+                .saturating_add(serialized_len(event))
+                .saturating_add(1);
+            if bytes > PAGE_EVENT_BYTES && start.is_some() {
+                break;
+            }
+            if index > 0
+                && event.seq.value() <= durable_next_seq
+                && self
+                    .open_turn_start_seq
+                    .is_none_or(|open| event.seq <= open)
+                && matches!(&self.batch.events[index - 1].event, EventBody::TurnStats(_))
+            {
+                start = Some(index);
+                if bytes > PAGE_EVENT_BYTES {
+                    break;
+                }
+            }
+        }
+        if bytes > PAGE_EVENT_BYTES
+            && let Some(index) = start
+        {
+            self.older_before_seq = Some(self.batch.events[index].seq);
+            self.has_more = true;
+            self.batch.events.drain(..index);
+        }
+    }
+
     /// Builds one authoritative hydration response with its exact revision frontier.
     /// 构建一份携带精确修订前沿的权威 hydration 响应。
     ///
@@ -1696,6 +1733,46 @@ mod tests {
             .insert("legacy_queue_id".to_string(), serde_json::json!("legacy"));
 
         assert!(serde_json::from_value::<ConversationEventWindowV1Response>(value).is_err());
+    }
+
+    /// Byte paging may cut only after durable turn statistics, and must keep a large newest turn complete.
+    /// 字节分页仅能在持久化回合统计后切分，最近的超大回合也必须保持完整。
+    #[test]
+    fn byte_page_keeps_complete_durable_turns() {
+        use vulcan_session_core::v1::event::{TurnOutcome, TurnStatsEvent};
+        let mut response = golden_window_response();
+        let mut old = response
+            .batch
+            .events
+            .iter()
+            .find(|event| matches!(event.event, EventBody::UserInput(_)))
+            .unwrap()
+            .clone();
+        let mut current = old.clone();
+        let EventBody::UserInput(input) = &mut old.event else {
+            unreachable!()
+        };
+        input.text = "x".repeat(6 * 1024 * 1024);
+        let mut end = old.clone();
+        end.seq = Seq::try_new(2).unwrap();
+        end.event = EventBody::TurnStats(TurnStatsEvent {
+            start_seq: old.seq,
+            end_seq: end.seq,
+            outcome: TurnOutcome::Completed,
+            duration_ms: None,
+            buckets: Default::default(),
+        });
+        current.seq = Seq::try_new(3).unwrap();
+        current.turn_id = Some(TurnId::try_new(4).unwrap());
+        response.open_turn_start_seq = Some(current.seq);
+        response.open_turn_id = current.turn_id;
+        response.batch.events = vec![old, end, current.clone()];
+        response.page_by_bytes(2);
+        assert_eq!(response.batch.events.len(), 3);
+        response.page_by_bytes(current.seq.value());
+        assert_eq!(response.older_before_seq, Some(current.seq));
+        assert_eq!(response.batch.events, vec![current]);
+        assert!(response.has_more);
     }
 
     /// Historical pages omit revision fields so they cannot reset live state.

@@ -17,7 +17,7 @@ it.each(["invalid_params", "method_not_found", "service_rpc_error", "response_se
     const message = "unknown method, deadline exceeded, 任意文案";
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({
       ok: false, error: { code, message },
-    }), { status: 200 })));
+    }), { status: 200, headers: { "content-type": "application/json" } })));
     try {
       const transport = new BrowserServiceTransport("http://127.0.0.1:17921");
       const error = await transport.request("fixture").catch((failure: unknown) => failure);
@@ -33,7 +33,7 @@ describe("localized RPC failures", () => {
   // requestFailure returns the error thrown for one failed envelope carrying `error`.
   // requestFailure 返回携带 `error` 的失败信封所抛出的错误。
   async function requestFailure(error: Record<string, unknown>): Promise<unknown> {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error }), { status: 200 })));
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ok: false, error }), { status: 200, headers: { "content-type": "application/json" } })));
     try {
       const transport = new BrowserServiceTransport("http://127.0.0.1:17921");
       return await transport.request("fixture").catch((failure: unknown) => failure);
@@ -165,4 +165,20 @@ describe("waitForWebSocketOpen", () => {
     socket.fail();
     await expect(readiness).rejects.toThrow("connection failed");
   });
+});
+
+/** Verifies that HTTP limits and interrupted JSON have distinguishable transport errors.
+ * 验证 HTTP 超限与 JSON 截断返回可区分的传输错误。 */
+it.each([
+  [413, "text/html", "<html>", "request_body_too_large"],
+  [200, "text/html", "<html>", "invalid_rpc_content_type"],
+  [200, "application/json", "{", "invalid_rpc_response"],
+] as const)("reports %s %s as a typed failure", async (status, type, body, code) => {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(body, { status, headers: { "content-type": type } })));
+  try {
+    const transport = new BrowserServiceTransport("http://127.0.0.1:17921");
+    await expect(transport.request("fixture")).rejects.toMatchObject({ code });
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

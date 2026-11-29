@@ -94,6 +94,14 @@ impl ProviderExecutionClient {
                 .inspect_err(|failure| wire_response_capture.observe_failure("dispatch", failure))?;
             // The capture contains the exact body and the final headers after transport projection.
             // 捕获内容包含精确正文以及完成传输投影后的最终请求头。
+            // Enforce the local bound before request capture can clone the final JSON.
+            // 在请求捕获复制最终 JSON 前执行本地大小检查。
+            let chatgpt_body = if crate::is_openai_chatgpt_plan(&route.connection.provider_id, &route.entry.id) {
+                Some(chatgpt_request_bytes(&encoded.body, CHATGPT_REQUEST_BODY_LIMIT)
+                    .inspect_err(|failure| wire_response_capture.observe_failure("prepare", failure))?)
+            } else {
+                None
+            };
             if let Some(capture) = wire_request_capture.take() {
                 publish_wire_request_capture(
                     capture,
@@ -121,9 +129,12 @@ impl ProviderExecutionClient {
             let mut dispatch_lease = dispatch_lease;
             // Prepare the exact encoded request while the binding is still held.
             // 保持目录绑定期间准备精确编码的请求。
-            let mut send = std::pin::pin!(
-                client.http.post(url.as_str()).headers(headers).json(&encoded.body).send()
-            );
+            let request_builder = client.http.post(url.as_str()).headers(headers);
+            let request_builder = match chatgpt_body {
+                Some(bytes) => request_builder.body(bytes),
+                None => request_builder.json(&encoded.body),
+            };
+            let mut send = std::pin::pin!(request_builder.send());
             // Directory changes may proceed while the HTTP client waits on the network.
             // HTTP 客户端等待网络期间，允许继续更换目录。
             let dispatch = std::future::poll_fn(|cx| {
@@ -193,6 +204,15 @@ impl ProviderExecutionClient {
             let response = if status.is_success() {
                 response
             } else {
+                // A proxy can return HTML or a truncated body for 413. The status already proves the request is oversized.
+                // 代理的 413 正文可能是 HTML 或被截断，状态码本身足以确认请求超限。
+                if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+                    let mut failure = http_failure(status.as_u16(), None, "");
+                    failure.error.subcategory = Some(String::from("request_body_too_large"));
+                    failure.error.message = String::from("Provider rejected the request body as too large (HTTP 413). Compact the conversation or reduce the included files before continuing.");
+                    wire_response_capture.observe_failure("headers", &failure);
+                    Err(failure)?;
+                }
                 let retry_after =
                     parse_retry_after_headers(response.headers(), SystemTime::now());
                 let body = read_bounded_response_text_with_capture(
@@ -601,3 +621,6 @@ impl ProviderExecutionClient {
 
 #[cfg(test)]
 mod tests;
+
+mod request_size;
+use request_size::{CHATGPT_REQUEST_BODY_LIMIT, chatgpt_request_bytes};

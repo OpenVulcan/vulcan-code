@@ -77,12 +77,44 @@ impl ConversationEventWindowBatch {
                 .collect(),
         }
     }
+    /// Consumes a recovered page so each legacy image is released as its display receipt is built.
+    /// 消费已恢复页面，逐条构造显示回执并释放旧版图片数据。
+    pub fn from_owned_events(
+        session_id: impl Into<String>,
+        window_generation: u64,
+        events: Vec<ConversationEvent>,
+    ) -> Self {
+        Self {
+            session_id: session_id.into(),
+            window_generation,
+            events: events
+                .into_iter()
+                .map(ConversationEventSummary::from_owned_event)
+                .collect(),
+        }
+    }
 }
 
 impl ConversationEventSummary {
     /// Projects one main event into its service summary.
     /// 把一条主事件投影为服务摘要。
     pub fn from_event(event: &ConversationEvent) -> Self {
+        Self::from_owned_event(event.clone())
+    }
+
+    /// Converts an owned event to its UI form without copying the original media payload.
+    /// 将独占的事件转换为界面数据，避免复制原媒体载荷。
+    fn from_owned_event(mut event: ConversationEvent) -> Self {
+        if let EventBody::ToolCall(call) = &mut event.event
+            && call.tool_name == "read_media"
+            && let Some(receipt) = call
+                .output
+                .as_ref()
+                .and_then(|output| output.image_receipt_without_pixels())
+        {
+            call.output = Some(receipt);
+        }
+
         Self {
             seq: event.seq,
             turn_id: event.turn_id,
@@ -90,7 +122,7 @@ impl ConversationEventSummary {
             updated_at_ms: event.updated_at_ms,
             event_revision: event.event_revision,
             visibility: event.visibility,
-            event: event.event.clone(),
+            event: event.event,
         }
     }
 }
@@ -153,6 +185,53 @@ mod tests {
         assert!(json.contains(r#""visibility":"provider""#));
         let decoded: ConversationEventSummary = serde_json::from_str(&json).unwrap();
         assert_eq!(decoded, summary);
+    }
+
+    /// Reopens a legacy read from JSON and verifies both hydration and delta serialization omit its large URL without changing the source.
+    /// 从旧版 JSON 恢复读图事件，验证恢复和增量序列化都去除大图片地址，并保留原始事件。
+    #[test]
+    fn legacy_read_history_keeps_receipt_and_source_event() {
+        use crate::v1::event::{ApiPurposeKind, ApiRequestSnapshot, ToolPayload};
+        let mut document = SessionDocument::new("s", "p", "t", 1);
+        document
+            .submit_root_input_fixture("read", Vec::new(), 1)
+            .unwrap();
+        let api = document
+            .start_api(
+                ApiPurposeKind::MainGeneration,
+                ApiRequestSnapshot::new("openai", "model"),
+                2,
+            )
+            .unwrap();
+        document
+            .start_tool(api, "read_media", ToolPayload::empty(), None, 3)
+            .unwrap();
+        let mut event = document
+            .events()
+            .iter()
+            .find(|event| matches!(event.event, EventBody::ToolCall(_)))
+            .unwrap()
+            .clone();
+        let EventBody::ToolCall(call) = &mut event.event else {
+            unreachable!()
+        };
+        let envelope = serde_json::json!({"$vulcan_native_media_input":1,"text":"canvas.png","resource":{"kind":"image","source_kind":"inline_data","url":format!("data:image/png;base64,{}","YWJj".repeat(16384))}});
+        call.output = Some(
+            ToolPayload::try_new(serde_json::json!({"model_output":envelope.to_string()})).unwrap(),
+        );
+        let durable = serde_json::to_vec(&event).unwrap();
+        let reopened: ConversationEvent = serde_json::from_slice(&durable).unwrap();
+        let live =
+            ConversationEventWindowBatch::from_events("s", 1, std::slice::from_ref(&reopened));
+        let page = ConversationEventWindowBatch::from_owned_events("s", 1, vec![reopened]);
+        assert_eq!(live, page);
+        assert_eq!(serde_json::to_vec(&event).unwrap(), durable);
+        let view = serde_json::to_string(&page).unwrap();
+        assert!(
+            !view.contains("data:image/")
+                && view.contains("canvas.png")
+                && view.len() < durable.len() / 10
+        );
     }
 
     /// Tool events expose the tool call id as the stable entity id.

@@ -92,6 +92,7 @@ pub(crate) use memory_acceptance::{
     host_guided_locked_baseline, rebuild_memory_acceptance_request_for_handle,
 };
 mod media;
+pub(crate) mod native_images;
 pub(crate) use media::{conversation_image_compaction_required, frozen_prompt_media_projection};
 
 /// Returns the canonical controller identifier for a zero-based V1 projection item position.
@@ -367,19 +368,21 @@ where
                 provider_tool_call_id,
                 status,
                 output,
-                ..
+                tool_name,
             } => {
-                // output is serialized once into the canonical tool-result text expected by the controller bridge.
-                // output 仅序列化一次，成为控制器桥接所需的规范工具结果文本。
-                let output = serde_json::to_value(output)
-                    .map_err(|error| format!("Serialize V1 tool result failed: {error}"))?;
+                // The controller only needs the receipt. The physical transport restores admitted images from authoritative events.
+                // 控制器只需要回执，物理传输从权威事件恢复获准发送的图片。
+                let receipt = (tool_name
+                    == vulcan_agent_runtime::native_media_input::READ_MEDIA_TOOL_ID)
+                    .then(|| output.image_receipt_without_pixels())
+                    .flatten();
                 Some(SessionConversationPayload::ToolResult {
                     tool_call_id: Some(provider_wire_tool_call_id(
                         *tool_call_id,
                         provider_tool_call_id.as_deref(),
                     )),
                     is_error: *status != ToolCallStatus::Completed,
-                    text: serde_json::to_string(&output)
+                    text: serde_json::to_string(receipt.as_ref().unwrap_or(output))
                         .map_err(|error| format!("Encode V1 tool result failed: {error}"))?,
                 })
             }
@@ -1572,6 +1575,9 @@ fn rebuild_provider_transport_candidate_with_compaction(
     // continuation comes from the same logical projection as controller history.
     // continuation 来自与控制器历史相同的逻辑投影。
     let continuation = controller_snapshot.continuation.clone();
+    // The message position links each host receipt to its own projection even if upstream call IDs recur.
+    // 按消息位置绑定宿主回执与投影，即使供应商调用标识重复也不会串图。
+    let mut snapshots = BTreeMap::new();
     let mut request_messages = Vec::new();
     let mut system_prompt_parts = Vec::new();
     let mut latest_user_prompt = String::new();
@@ -1652,12 +1658,17 @@ fn rebuild_provider_transport_candidate_with_compaction(
                 provider_tool_call_id,
                 status,
                 output,
-                ..
+                tool_name,
             } => {
                 let call_id =
                     provider_wire_tool_call_id(*tool_call_id, provider_tool_call_id.as_deref());
                 let output =
                     serde_json::to_value(output).map_err(provider_projection_runtime_error)?;
+                if let Some(id) = native_images::snapshot_id(tool_name, &output)
+                    .map_err(provider_projection_runtime_error)?
+                {
+                    snapshots.insert(request_messages.len(), id);
+                }
                 // Native tool media is owned by the persisted model_output field, not the host metadata object.
                 // 原生工具媒体归持久model_output字段持有，而非宿主元数据对象。
                 let output =
@@ -1706,7 +1717,7 @@ fn rebuild_provider_transport_candidate_with_compaction(
                         result: AiToolResult {
                             call_id: call_id.clone(),
                             is_error: *status != ToolCallStatus::Completed,
-                            content: output.clone(),
+                            content: output,
                         },
                     }],
                     provider_context_items: Vec::new(),
@@ -1737,9 +1748,22 @@ fn rebuild_provider_transport_candidate_with_compaction(
     // 动态层现在位于可靠 SystemContext 历史中，不能再由传输候选重复渲染。
     candidate.dynamic_prompt_layers = ProviderPromptLayers::default();
     candidate.exact_request.model_id = facts.request.model.clone();
-    vulcan_agent_runtime::native_media_input::project_native_media_messages(
+    // Load the catalog once, only if this request actually admits a stored image.
+    // 仅在本次请求接纳已保存图片时读取一次资源目录。
+    let image_catalog = std::cell::OnceCell::new();
+    vulcan_agent_runtime::native_media_input::project_with_image_snapshots(
         &mut request_messages,
         candidate.media_context.as_ref(),
+        |message_index, mime, len| {
+            let id = *snapshots
+                .get(&message_index)
+                .ok_or("Missing authoritative image snapshot receipt.")?;
+            let catalog = image_catalog
+                .get_or_init(|| load_project_resource_catalog(&snapshot.project_directory))
+                .as_ref()
+                .map_err(|error| error.to_string())?;
+            native_images::inline_url(&snapshot.project_directory, catalog, id, mime, len)
+        },
     )
     .map_err(provider_projection_runtime_error)?;
     candidate.exact_request.messages = request_messages;
@@ -3253,6 +3277,18 @@ impl ProviderV1StreamSink {
             ToolCallStatus::Failed
         } else {
             ToolCallStatus::Completed
+        };
+        let output = if terminal_status == ToolCallStatus::Completed
+            && result.tool_name == vulcan_agent_runtime::native_media_input::READ_MEDIA_TOOL_ID
+        {
+            let registry = Arc::clone(&self.project_resource_catalog_registry);
+            let project = project_directory.clone();
+            tokio::task::spawn_blocking(move || native_images::persist(&registry, &project, output))
+                .await
+                .map_err(|e| ProviderV1SinkError::Runtime(provider_projection_runtime_error(e)))?
+                .map_err(|e| ProviderV1SinkError::Runtime(provider_projection_runtime_error(e)))?
+        } else {
+            output
         };
         let generated_resources = register_provider_generated_resources(
             Arc::clone(&self.project_resource_catalog_registry),

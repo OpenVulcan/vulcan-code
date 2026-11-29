@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { submitConversationPrompt } from "./conversation-actions-service";
+import { stageComposerAttachmentBytes, submitConversationPrompt } from "./conversation-actions-service";
 
 // The hoisted transport spy observes the real submission contract without invoking a running service.
 // 提升的传输间谍观察真实提交契约，不调用运行中的服务。
@@ -55,4 +55,16 @@ describe("conversation submission receipt", () => {
     await expect(submit()).rejects.toBe(failure);
     expect(transport.request).toHaveBeenCalledTimes(1);
   });
+});
+
+// A large paste must fail before allocating the file buffer or dispatching the RPC.
+// 超大粘贴必须在分配文件缓冲区及发送 RPC 前返回错误。
+it("rejects an oversized clipboard file before reading its bytes", async () => {
+  const file = new File([], "canvas.png", { type: "image/png" });
+  const arrayBuffer = vi.fn();
+  Object.defineProperties(file, { size: { value: Number.MAX_SAFE_INTEGER }, arrayBuffer: { value: arrayBuffer } });
+  transport.request.mockReset();
+  await expect(stageComposerAttachmentBytes(null, null, file)).rejects.toMatchObject({ code: "request_body_too_large" });
+  expect(arrayBuffer).not.toHaveBeenCalled();
+  expect(transport.request).not.toHaveBeenCalled();
 });

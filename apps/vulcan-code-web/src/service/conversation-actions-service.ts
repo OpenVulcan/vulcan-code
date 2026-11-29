@@ -1,3 +1,5 @@
+import rpcBodyLimitBytes from "../../../../crates/vulcan-service-api/src/rpc-body-limit.json";
+import { BrowserServiceRpcError } from "@/service/browserTransport";
 import type {
   CommandSessionSummary,
   ComposerAttachmentCapabilitySummary,
@@ -848,13 +850,11 @@ export async function stageComposerAttachmentBytes(
   if (!hasServiceRuntime()) {
     throw new Error("Browser service is unavailable, so the attachment cannot be staged.");
   }
-  const dataBase64 = await blobToBase64(file);
-  return serviceClient.request<ComposerAttachmentSummary>("service_stage_composer_attachment_bytes", {
+  return stageBase64Rpc<ComposerAttachmentSummary>("service_stage_composer_attachment_bytes", file, {
     projectId,
     conversationId,
     fileName: file.name || "clipboard-attachment",
     mimeType: file.type || "",
-    dataBase64,
   });
 }
 
@@ -894,8 +894,8 @@ export function classifyDroppedComposerFiles(
 export async function stageDroppedComposerFile(
   planId: string, index: number, file: File,
 ): Promise<ComposerAttachmentSummary> {
-  return serviceClient.request("service_stage_dropped_composer_file", {
-    planId, index, dataBase64: await blobToBase64(file),
+  return stageBase64Rpc<ComposerAttachmentSummary>("service_stage_dropped_composer_file", file, {
+    planId, index,
   });
 }
 
@@ -927,13 +927,23 @@ export async function stageComposerAttachmentPreviewBytes(
   if (!hasServiceRuntime()) {
     throw new Error("Browser service is unavailable, so the attachment preview cannot be staged.");
   }
-  const dataBase64 = await blobToBase64(file);
-  return serviceClient.request<string>("service_stage_composer_attachment_preview_bytes", {
+  return stageBase64Rpc<string>("service_stage_composer_attachment_preview_bytes", file, {
     projectId,
     conversationId,
     attachmentId,
-    dataBase64,
   });
+}
+
+// Stage one file only if its encoded bytes and RPC metadata fit the Core request limit.
+// 仅在编码内容与 RPC 元数据的总大小符合 Core 请求限制时暂存文件。
+async function stageBase64Rpc<T>(method: string, file: File, params: Record<string, unknown>): Promise<T> {
+  // Base64 uses four ASCII bytes per three source bytes; escaped filenames are included in the fixed overhead.
+  // 每三个源字节占四个 Base64 字节，固定开销包含转义后的文件名。
+  const overhead = new TextEncoder().encode(JSON.stringify({ method, params: { ...params, dataBase64: "" } })).length;
+  if (overhead + 4 * Math.ceil(file.size / 3) > rpcBodyLimitBytes) {
+    throw new BrowserServiceRpcError("request_body_too_large", `Attachment exceeds the Core RPC limit of ${rpcBodyLimitBytes} bytes after Base64 encoding.`);
+  }
+  return serviceClient.request<T>(method, { ...params, dataBase64: await blobToBase64(file) });
 }
 
 // blobToBase64 converts a browser Blob or File into a standard base64 payload.

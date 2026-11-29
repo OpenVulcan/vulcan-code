@@ -32,7 +32,22 @@ use super::documents::{read_compactions, read_runtime, write_json_document};
 use super::errors::{ErrorCode, SessionV1Error};
 use super::layout::SessionV1Layout;
 use super::loader::load_session;
-use super::segment::serialize_segment;
+use super::segment::{segment_len, stream_segment};
+
+/// Streams JSONL events through the ordinary atomic publication path.
+/// 通过标准原子发布流程流式写入 JSONL 事件。
+fn write_segment(
+    path: &std::path::Path,
+    events: &[ConversationEvent],
+    kind: &str,
+) -> Result<(), SessionV1Error> {
+    use std::io::Write;
+    super::atomic_io::write_file_atomic_with(path, kind, |file| {
+        let mut writer = std::io::BufWriter::new(file);
+        stream_segment(events, &mut writer).map_err(std::io::Error::other)?;
+        writer.flush()
+    })
+}
 
 /// Maximum event count of one segment before rollover is considered.
 /// 一个分片在考虑滚段前的最大事件数。
@@ -292,10 +307,10 @@ fn write_initial_session_tree(
     events: &[ConversationEvent],
 ) -> Result<MetadataDocument, SessionV1Error> {
     let generation = metadata.segment_generation;
-    let tail_bytes = serialize_segment(events)?;
+    let byte_len = segment_len(events)?;
     let tail_path = layout.segment_path(generation, 1);
-    write_file_atomic(&tail_path, &tail_bytes, "initial tail segment")?;
-    let filled = build_initial_metadata(metadata, events, tail_bytes.len());
+    write_segment(&tail_path, events, "initial tail segment")?;
+    let filled = build_initial_metadata(metadata, events, byte_len);
     let runtime_document = RuntimeDocument {
         initialization_state: runtime_lock.initialization_state,
         current_compaction_id: runtime_lock.current_compaction_id,
@@ -324,8 +339,8 @@ pub(crate) fn verify_existing_session_creation(
     compactions: &[CompactionNode],
     events: &[ConversationEvent],
 ) -> Result<MetadataDocument, SessionV1Error> {
-    let tail_bytes = serialize_segment(events)?;
-    let expected_metadata = build_initial_metadata(metadata, events, tail_bytes.len());
+    let byte_len = segment_len(events)?;
+    let expected_metadata = build_initial_metadata(metadata, events, byte_len);
     verify_initial_session_tree(
         layout,
         &expected_metadata,
@@ -492,7 +507,7 @@ pub fn flush_session_with_limits(
             tail_start,
             tail_entry,
             tail_events,
-            serialize_segment(tail_events)?,
+            segment_len(tail_events)?,
         ))
     } else {
         None
@@ -539,7 +554,7 @@ pub fn flush_session_with_limits(
         outcome.written_files.push(WrittenFile::Compactions);
         outcome.written_files.push(WrittenFile::Runtime);
     }
-    if let Some((tail_start, tail_entry, tail_events, tail_bytes)) = active_tail {
+    if let Some((tail_start, tail_entry, tail_events, byte_len)) = active_tail {
         let published_tail_path =
             layout.segment_entry_path(request.metadata.segment_generation, &tail_entry.file_name);
         let candidate_file_name = SessionV1Layout::alternate_segment_file_name(
@@ -558,10 +573,9 @@ pub fn flush_session_with_limits(
         })?;
         let candidate_tail_path =
             layout.segment_entry_path(request.metadata.segment_generation, &candidate_file_name);
-        let rollover =
-            should_rollover_with_limits(tail_events.len() as u64, tail_bytes.len(), limits)
-                && !tail_events.is_empty()
-                && !tail_has_open_entities(tail_events);
+        let rollover = should_rollover_with_limits(tail_events.len() as u64, byte_len, limits)
+            && !tail_events.is_empty()
+            && !tail_has_open_entities(tail_events);
         let prefix_next_event_local_id = request
             .metadata
             .split_list
@@ -576,7 +590,7 @@ pub fn flush_session_with_limits(
         if rollover {
             // The complete sealed segment lands in the unpublished opposite bank.
             // 完整封口分片先写入尚未发布的对侧 bank。
-            write_file_atomic(&candidate_tail_path, &tail_bytes, "sealed tail candidate")?;
+            write_segment(&candidate_tail_path, tail_events, "sealed tail candidate")?;
             outcome.written_files.push(WrittenFile::TailSegment {
                 segment_number: tail_entry.segment_number,
                 sealed: true,
@@ -600,7 +614,7 @@ pub fn flush_session_with_limits(
                     })?,
                 );
                 last.event_count = tail_events.len() as u64;
-                last.byte_len = tail_bytes.len() as u64;
+                last.byte_len = byte_len as u64;
                 last.next_event_local_id = tail_next_event_local_id;
             }
             metadata_candidate.split_list.push(SegmentInfo {
@@ -626,7 +640,7 @@ pub fn flush_session_with_limits(
             });
             metadata_required = true;
         } else {
-            write_file_atomic(&candidate_tail_path, &tail_bytes, "active tail candidate")?;
+            write_segment(&candidate_tail_path, tail_events, "active tail candidate")?;
             outcome.written_files.push(WrittenFile::TailSegment {
                 segment_number: tail_entry.segment_number,
                 sealed: false,
@@ -638,7 +652,7 @@ pub fn flush_session_with_limits(
             if let Some(last) = metadata_candidate.split_list.last_mut() {
                 last.file_name = candidate_file_name;
                 last.event_count = tail_events.len() as u64;
-                last.byte_len = tail_bytes.len() as u64;
+                last.byte_len = byte_len as u64;
                 last.next_event_local_id = tail_next_event_local_id;
             }
             metadata_required = true;

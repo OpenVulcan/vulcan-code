@@ -17,7 +17,7 @@ mod tests;
 mod tool;
 
 pub(crate) use budget::budget_snapshot;
-pub use projection::project_native_media_messages;
+pub use projection::{project_native_media_messages, project_with_image_snapshots};
 pub(crate) use tool::build_read_media_candidate;
 
 /// Stable identifier of the native media reader tool.

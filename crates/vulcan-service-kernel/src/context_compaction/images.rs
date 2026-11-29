@@ -146,7 +146,7 @@ pub(super) async fn extract(
             description: None,
         });
     }
-    collect_native_images(snapshot, execution, &mut sources, &mut excerpts)?;
+    collect_native_images(snapshot, execution, &catalog, &mut sources, &mut excerpts)?;
     // Use the frozen model and protocol capabilities for each independent auxiliary request.
     // 每次独立辅助请求使用冻结的模型与协议能力。
     let target = MediaDeliveryTarget {
@@ -257,6 +257,7 @@ fn is_new_history(snapshot: &SessionProviderProjectionSnapshot, seq: Seq) -> boo
 fn collect_native_images(
     snapshot: &SessionProviderProjectionSnapshot,
     execution: &ResolvedPublicAiExecution,
+    catalog: &vulcan_workspace_store::workspace_store::ProjectResourceCatalog,
     sources: &mut Vec<ImageSource>,
     excerpts: &mut Vec<CompactedImageExcerpt>,
 ) -> Result<(), String> {
@@ -266,6 +267,7 @@ fn collect_native_images(
         }
         let ProjectedItem::ToolResult {
             output,
+            tool_name,
             status: vulcan_session_core::v1::event::ToolCallStatus::Completed,
             ..
         } = &item.item
@@ -291,29 +293,43 @@ fn collect_native_images(
             .resource_path
             .clone()
             .ok_or("Native image has no resource address.")?;
-        let prefix = format!("data:{mime};base64,");
-        let encoded = resource
-            .url
-            .as_deref()
-            .and_then(|url| url.strip_prefix(&prefix))
-            .ok_or("Native image has invalid inline framing.")?;
-        if vulcan_provider_adapters::media_base64_encoded_len(byte_len)
-            != Some(encoded.len() as u64)
-            || encoded.len() as u64
-                > execution
-                    .media_delivery_policy
-                    .conversation
-                    .max_total_encoded_bytes
+        let (sha256, image) = if let Some(id) =
+            crate::agent_stream::provider_v1_sink::native_images::snapshot_id(tool_name, &output)?
         {
-            return Err("A native history image exceeds its exact inline budget.".into());
-        }
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|_| "Native image has invalid Base64 data.")?;
-        if bytes.len() as u64 != byte_len {
-            return Err("Native image byte length changed.".into());
-        }
-        let sha256 = hex::encode(sha2::Sha256::digest(bytes));
+            let file = crate::agent_stream::provider_v1_sink::native_images::source(
+                &snapshot.project_directory,
+                catalog,
+                id,
+                mime,
+                byte_len,
+            )?;
+            (file.entry.sha256.clone(), ImagePayload::Catalog(file))
+        } else {
+            let prefix = format!("data:{mime};base64,");
+            let encoded = resource
+                .url
+                .as_deref()
+                .and_then(|url| url.strip_prefix(&prefix))
+                .ok_or("Native image has invalid inline framing.")?;
+            if vulcan_provider_adapters::media_base64_encoded_len(byte_len)
+                != Some(encoded.len() as u64)
+                || encoded.len() as u64
+                    > execution
+                        .media_delivery_policy
+                        .conversation
+                        .max_total_encoded_bytes
+            {
+                return Err("A native history image exceeds its exact inline budget.".into());
+            }
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| "Native image has invalid Base64 data.")?;
+            if bytes.len() as u64 != byte_len {
+                return Err("Native image byte length changed.".into());
+            }
+            let sha256 = hex::encode(sha2::Sha256::digest(bytes));
+            (sha256, ImagePayload::Native { resource, byte_len })
+        };
         if let Some(previous) = excerpts
             .iter_mut()
             .find(|excerpt| excerpt.locator == locator && excerpt.sha256 == sha256)
@@ -324,7 +340,7 @@ fn collect_native_images(
             continue;
         }
         sources.push(ImageSource {
-            source: ImagePayload::Native { resource, byte_len },
+            source: image,
             excerpt_index: excerpts.len(),
         });
         excerpts.push(CompactedImageExcerpt {
