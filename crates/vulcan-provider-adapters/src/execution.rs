@@ -185,7 +185,7 @@ impl ProviderExecutionClient {
             target,
             &[],
             &[],
-            arguments,
+            arguments.into(),
             secret,
         )
         .await
@@ -212,7 +212,7 @@ impl ProviderExecutionClient {
         target: &ProviderToolTarget,
         request_profiles: &[crate::provider_manifest::RequestProjectionProfile],
         response_profiles: &[crate::provider_manifest::ResponseProjectionProfile],
-        arguments: Value,
+        arguments: crate::upload_engine::MaterializedOperationArguments,
         secret: &CredentialExecutionSecret,
     ) -> Result<ProviderToolExecutionResult, String> {
         if target.service_entry_id != entry.id {

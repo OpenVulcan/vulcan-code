@@ -200,6 +200,96 @@ pub(crate) struct UploadExecutionContext<'a> {
     pub fixture_loopback_origin: Option<&'a str>,
 }
 
+/// Canonical operation arguments paired with the inline uploads admitted for this invocation.
+/// 本次调用的规范操作参数及已准入的内联上传记录。
+#[derive(Debug)]
+pub(crate) struct MaterializedOperationArguments {
+    /// Exact operation JSON after materializing its declared upload bindings.
+    /// 物化声明的上传绑定后得到的精确操作 JSON。
+    pub(crate) body: Value,
+    /// Data URL occurrences whose bytes have already passed upload policy.
+    /// 已通过上传策略字节校验的 Data URL 出现次数。
+    pub(crate) inline_data_urls: InlineDataUrlBudget,
+}
+
+impl From<Value> for MaterializedOperationArguments {
+    /// Wraps canonical JSON `body` without granting any upload allowance.
+    /// 包装规范 JSON 正文 `body`，不分配上传额度。
+    fn from(body: Value) -> Self {
+        Self {
+            body,
+            inline_data_urls: InlineDataUrlBudget::default(),
+        }
+    }
+}
+
+/// Tracks the byte allowance for materialized Data URL references without retaining their contents.
+/// 记录已物化 Data URL 引用的字节额度，不保留引用内容。
+#[derive(Clone, Debug, Default)]
+pub(crate) struct InlineDataUrlBudget {
+    /// Occurrence counts by byte length and SHA-256 digest.
+    /// 按字节长度和 SHA-256 摘要记录出现次数。
+    occurrences: BTreeMap<usize, BTreeMap<[u8; 32], usize>>,
+}
+
+impl InlineDataUrlBudget {
+    /// Records one verified Data URL `reference` for the template budget.
+    /// 为模板预算记录一项已验证的 Data URL 引用 `reference`。
+    pub(crate) fn record(&mut self, reference: &str) {
+        // Base64 Data URLs are ASCII and the recorded length excludes JSON quotes.
+        // Base64 Data URL 为 ASCII，记录的长度不包含 JSON 引号。
+        let digest = Sha256::digest(reference.as_bytes()).into();
+        *self
+            .occurrences
+            .entry(reference.len())
+            .or_default()
+            .entry(digest)
+            .or_default() += 1;
+    }
+
+    /// Returns the admitted upload bytes actually present in rendered JSON `body`.
+    /// 返回已渲染 JSON 正文 `body` 中实际出现的已准入上传字节数。
+    pub(crate) fn rendered_bytes(&self, body: &Value) -> usize {
+        // Each rebuild has its own accounting pass over the same immutable upload facts.
+        // 每次重建都基于同一份不可变上传事实独立计量。
+        self.clone().consume_rendered_bytes(body)
+    }
+
+    /// Consumes allowance for matching string values in `body`, returning their byte count.
+    /// 扣除正文 `body` 中匹配字符串值的额度并返回对应字节数。
+    fn consume_rendered_bytes(&mut self, body: &Value) -> usize {
+        match body {
+            Value::String(reference) => {
+                // Only hash candidates of an admitted length, and allow each occurrence once.
+                // 仅为长度符合准入记录的候选项计算摘要，每个已准入实例只计一次。
+                let Some(by_digest) = self.occurrences.get_mut(&reference.len()) else {
+                    return 0;
+                };
+                // Matching both length and digest follows unchanged data through JSON remapping.
+                // 同时匹配长度和摘要可追踪经 JSON 重映射后保持原样的数据。
+                let digest: [u8; 32] = Sha256::digest(reference.as_bytes()).into();
+                let Some(count) = by_digest.get_mut(&digest) else {
+                    return 0;
+                };
+                if *count == 0 {
+                    return 0;
+                }
+                *count -= 1;
+                reference.len()
+            }
+            Value::Object(object) => object
+                .values()
+                .map(|value| self.consume_rendered_bytes(value))
+                .sum(),
+            Value::Array(array) => array
+                .iter()
+                .map(|value| self.consume_rendered_bytes(value))
+                .sum(),
+            _ => 0,
+        }
+    }
+}
+
 /// Materializes every declared operation upload binding before provider-tool dispatch.
 /// 在供应商工具分派前物化每个声明的操作上传绑定。
 ///
@@ -218,15 +308,15 @@ pub(crate) struct UploadExecutionContext<'a> {
 ///
 /// # Returns
 /// 返回值
-/// Materialized wire arguments, or a deterministic preflight/transport failure.
-/// 返回已物化 Wire 参数，或确定性的预检/传输失败。
+/// Materialized wire arguments with their admitted inline uploads, or a preflight/transport failure.
+/// 返回已物化的 Wire 参数及已准入内联上传记录，或预检与传输失败。
 pub(crate) async fn materialize_operation_uploads(
     context: OperationUploadExecutionContext<'_>,
     operation: &crate::OperationDeclaration,
     mut arguments: Value,
-) -> Result<Value, String> {
+) -> Result<MaterializedOperationArguments, String> {
     if operation.upload_bindings.is_empty() {
-        return Ok(arguments);
+        return Ok(arguments.into());
     }
     // One planner accounts for all media bindings in canonical input order before any materialization.
     // 同一规划器在任何物化之前按规范输入顺序统计全部媒体绑定。
@@ -311,6 +401,9 @@ pub(crate) async fn materialize_operation_uploads(
         verify_host_upload_source(&upload.resource, context.cancellation).await?;
     }
     let mut references = BTreeMap::<usize, Vec<(Option<usize>, Value)>>::new();
+    // Only materialized references from the selected inline upload primitive earn an allowance.
+    // 仅选定内联上传原语物化出的引用能获得模板额度。
+    let mut inline_data_urls = InlineDataUrlBudget::default();
     for mut upload in prepared {
         // Decode only an admitted resource after every binding has passed limits and shape validation.
         // 仅在全部绑定通过限制与形态校验后，解码一个已准入资源。
@@ -344,11 +437,16 @@ pub(crate) async fn materialize_operation_uploads(
             &upload.resource,
         )
         .await?;
-        let value = operation_upload_target_value(
-            &operation.upload_bindings[upload.binding_index],
-            &upload.resource,
-            &materialized,
-        )?;
+        // Use the same binding to write the reference and determine its wire encoding.
+        // 写入引用和确定其线上编码均使用同一项绑定。
+        let binding = &operation.upload_bindings[upload.binding_index];
+        let value = operation_upload_target_value(binding, &upload.resource, &materialized)?;
+        if upload.channel.primitive == Some(UploadPrimitiveKind::InlineDataUrl)
+            && binding.target_encoding
+                == crate::provider_manifest::OperationUploadTargetEncoding::Reference
+        {
+            inline_data_urls.record(&materialized.reference);
+        }
         references
             .entry(upload.binding_index)
             .or_default()
@@ -404,7 +502,10 @@ pub(crate) async fn materialize_operation_uploads(
             remove_operation_argument_pointer(&mut arguments, &binding.source_path)?;
         }
     }
-    Ok(arguments)
+    Ok(MaterializedOperationArguments {
+        body: arguments,
+        inline_data_urls,
+    })
 }
 
 /// Renders one materialized upload into the exact closed binding target shape.
@@ -2863,7 +2964,8 @@ mod tests {
             arguments,
         )
         .await
-        .expect("operation uploads should materialize");
+        .expect("operation uploads should materialize")
+        .body;
         assert!(materialized.get("source_paths").is_none());
         assert_eq!(
             materialized["source_images"].as_array().map(Vec::len),

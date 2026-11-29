@@ -81,7 +81,7 @@ fn bounded_json_template_renders_nested_registered_forms() {
 
     // The rendered value is the exact provider-neutral wire shape.
     // 渲染值是精确的供应商无关 Wire 结构。
-    let rendered = render_complete_json_template(&template, &source, "image-model")
+    let rendered = render_complete_json_template(&template, &source, "image-model", None)
         .expect("registered template forms should render");
 
     assert_eq!(
@@ -115,7 +115,7 @@ fn bounded_json_template_rejects_ambiguous_forms_and_array_overflow() {
     // The ambiguity error proves manifests cannot smuggle unvalidated sibling behavior.
     // 含糊错误证明 Manifest 无法夹带未经校验的同级行为。
     let ambiguity_error =
-        render_complete_json_template(&ambiguous, &json!({"value": "ok"}), "model")
+        render_complete_json_template(&ambiguous, &json!({"value": "ok"}), "model", None)
             .expect_err("ambiguous reserved form must fail");
     assert!(
         ambiguity_error.contains("only property"),
@@ -135,8 +135,9 @@ fn bounded_json_template_rejects_ambiguous_forms_and_array_overflow() {
     });
     // The overflow error is deterministic and occurs before allocating provider output.
     // 超限错误是确定性的，并在分配供应商输出前发生。
-    let overflow_error = render_complete_json_template(&map_template, &oversized_source, "model")
-        .expect_err("oversized source array must fail");
+    let overflow_error =
+        render_complete_json_template(&map_template, &oversized_source, "model", None)
+            .expect_err("oversized source array must fail");
     assert!(overflow_error.contains("item limit"), "{overflow_error}");
 }
 
@@ -152,7 +153,7 @@ fn bounded_json_template_rejects_depth_and_output_overflow() {
     }
     // The depth error proves rendering cannot recurse beyond the manifest engine ceiling.
     // 深度错误证明渲染不会递归超过 Manifest 引擎上限。
-    let depth_error = render_complete_json_template(&deep_template, &Value::Null, "model")
+    let depth_error = render_complete_json_template(&deep_template, &Value::Null, "model", None)
         .expect_err("deep template must fail");
     assert!(depth_error.contains("depth limit"), "{depth_error}");
 
@@ -164,8 +165,69 @@ fn bounded_json_template_rejects_depth_and_output_overflow() {
     let output_template = json!({"$vulcan_ref": {"path": "/text"}});
     // The output error proves a small template cannot amplify an unbounded source value.
     // 输出错误证明小模板不能放大无界来源值。
-    let output_error =
-        render_complete_json_template(&output_template, &json!({"text": oversized_text}), "model")
-            .expect_err("oversized rendered output must fail");
+    let output_error = render_complete_json_template(
+        &output_template,
+        &json!({"text": oversized_text}),
+        "model",
+        None,
+    )
+    .expect_err("oversized rendered output must fail");
     assert!(output_error.contains("byte limit"), "{output_error}");
+}
+
+/// Verifies one admitted occurrence is charged to the media budget while other bytes stay bounded.
+/// 验证每个已准入实例仅计入一次媒体预算，其余字节继续受模板上限约束。
+#[test]
+fn json_template_budget_counts_only_admitted_data_url_occurrences() {
+    // Use equal-length references to ensure length alone cannot grant an allowance.
+    // 使用等长引用验证仅匹配长度无法获得上传额度。
+    let admitted = format!(
+        "data:image/png;base64,{}",
+        "A".repeat(JSON_TEMPLATE_MAX_OUTPUT_BYTES)
+    );
+    // This value has the same prefix and length but no matching upload record.
+    // 此值具有相同前缀与长度，但没有对应的上传记录。
+    let unadmitted = format!(
+        "data:image/png;base64,{}",
+        "B".repeat(JSON_TEMPLATE_MAX_OUTPUT_BYTES)
+    );
+    // The budget represents one verified occurrence of the admitted reference.
+    // 此预算表示该引用有一个经过验证的上传实例。
+    let mut budget = InlineDataUrlBudget::default();
+    budget.record(&admitted);
+    // Projection may remap the upload to a different location in the wire body.
+    // 投影可以将上传引用重映射至线上正文的其他位置。
+    let template = json!({
+        "images": [{"image_url": {"$vulcan_ref": {"path": "/source"}}}],
+        "extra": {"$vulcan_ref": {"path": "/extra", "optional": true}}
+    });
+    // The source alone exceeds the generic template limit after encoding.
+    // 单项来源编码后即超过通用模板上限。
+    let source = json!({"source": admitted});
+    assert!(render_complete_json_template(&template, &source, "model", None).is_err());
+    // Rendering preserves admitted data unmodified.
+    // 渲染时原样保留已准入的数据。
+    let rendered = render_complete_json_template(&template, &source, "model", Some(&budget))
+        .expect("one admitted upload must fit the template budget");
+    assert!(
+        rendered.pointer("/images/0/image_url") == source.get("source"),
+        "the admitted upload must reach the projected field unchanged"
+    );
+
+    // A repeated or unrelated Data URL and a long text field still consume the template budget.
+    // 重复或无关的 Data URL 以及超长文本仍计入模板预算。
+    for extra in [
+        json!(admitted),
+        json!(unadmitted),
+        json!("x".repeat(JSON_TEMPLATE_MAX_OUTPUT_BYTES)),
+    ] {
+        // Preserve the admitted reference so the test checks how extra bytes are counted.
+        // 保留已准入的引用，以验证额外字节如何计量。
+        let source_with_extra = json!({"source": admitted, "extra": extra});
+        assert!(
+            render_complete_json_template(&template, &source_with_extra, "model", Some(&budget))
+                .is_err(),
+            "extra template bytes must still be limited"
+        );
+    }
 }

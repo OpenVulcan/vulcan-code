@@ -1,7 +1,9 @@
 //! Closed bounded JSON-template rendering shared by request and response mappings.
 //! 请求与响应映射共享的封闭有界 JSON 模板渲染。
 
+use crate::upload_engine::InlineDataUrlBudget;
 use serde_json::Value;
+use std::io::{self, Write};
 
 /// Maximum array entries emitted by one declarative JSON-template expression, shared with
 /// Manifest compilation.
@@ -9,8 +11,8 @@ use serde_json::Value;
 const JSON_TEMPLATE_MAX_ARRAY_ITEMS: usize =
     crate::provider_manifest::validation::JSON_TEMPLATE_COLLECTION_LIMIT;
 
-/// Maximum serialized byte size emitted by one declarative JSON template.
-/// 单份声明式 JSON 模板允许输出的最大序列化字节数。
+/// Maximum serialized template bytes outside admitted operation uploads.
+/// 单份模板在已准入操作上传之外允许输出的最大序列化字节数。
 const JSON_TEMPLATE_MAX_OUTPUT_BYTES: usize = 1024 * 1024;
 
 /// One internal template rendering outcome, including an explicitly omitted optional value.
@@ -38,14 +40,39 @@ struct JsonTemplateContext<'a> {
     model_id: &'a str,
 }
 
+/// Counts serialized JSON bytes without holding a second copy of the request.
+/// 统计序列化 JSON 字节数，无需持有第二份请求正文。
+#[derive(Default)]
+struct SerializedJsonSize(
+    /// The size of the JSON written so far in bytes.
+    /// 已写入 JSON 的字节数。
+    usize,
+);
+
+impl Write for SerializedJsonSize {
+    /// Adds `bytes` to the running count and reports them as fully written.
+    /// 将 `bytes` 的长度计入总量，并报告已完整写入。
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    /// Succeeds immediately because the writer buffers no data.
+    /// 此写入器无需缓冲数据，立即返回成功。
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
 /// Renders one complete body from the closed declarative JSON-template language.
 /// 使用封闭的声明式 JSON 模板语言渲染一份完整正文。
 ///
 /// # Parameters
 /// 参数
 /// `template` is the manifest-owned template, `source` is the exact original body, and
-/// `model_id` is the already frozen route identifier.
+/// `model_id` is the frozen route identifier. `inline_data_urls` carries any admitted uploads.
 /// `template` 是 Manifest 持有的模板，`source` 是精确原始正文，`model_id` 是已冻结路由标识。
+/// `inline_data_urls` 携带已准入的上传记录。
 ///
 /// # Returns
 /// 返回值
@@ -55,6 +82,7 @@ pub(super) fn render_complete_json_template(
     template: &Value,
     source: &Value,
     model_id: &str,
+    inline_data_urls: Option<&InlineDataUrlBudget>,
 ) -> Result<Value, String> {
     let context = JsonTemplateContext {
         body: source,
@@ -69,12 +97,20 @@ pub(super) fn render_complete_json_template(
             ));
         }
     };
-    let serialized = serde_json::to_vec(&rendered)
+    // Measure the exact JSON wire size without allocating another encoded image buffer.
+    // 精确测量 JSON 线上尺寸，不分配额外的图片编码缓冲区。
+    let mut size = SerializedJsonSize::default();
+    serde_json::to_writer(&mut size, &rendered)
         .map_err(|error| format!("Rendered JSON template could not be serialized: {error}"))?;
-    if serialized.len() > JSON_TEMPLATE_MAX_OUTPUT_BYTES {
-        return Err(format!(
-            "Rendered JSON template exceeds the {JSON_TEMPLATE_MAX_OUTPUT_BYTES} byte limit."
-        ));
+    if size.0 > JSON_TEMPLATE_MAX_OUTPUT_BYTES {
+        // Media bytes have their own upload limits. Charge only their unchanged occurrences there.
+        // 媒体字节受自身上传上限约束，仅原样出现的媒体字节计入该额度。
+        let upload_bytes = inline_data_urls.map_or(0, |uploads| uploads.rendered_bytes(&rendered));
+        if size.0 - upload_bytes > JSON_TEMPLATE_MAX_OUTPUT_BYTES {
+            return Err(format!(
+                "Rendered JSON template exceeds the {JSON_TEMPLATE_MAX_OUTPUT_BYTES} byte limit."
+            ));
+        }
     }
     Ok(rendered)
 }

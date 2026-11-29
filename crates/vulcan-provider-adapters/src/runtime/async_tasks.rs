@@ -384,7 +384,7 @@ impl PublicAiRuntime {
         &self,
         resolved: ResolvedProviderToolTarget,
         selection: ProviderToolTargetSelection,
-        arguments: serde_json::Value,
+        arguments: crate::upload_engine::MaterializedOperationArguments,
         secret: CredentialExecutionSecret,
         owner_session_id: Option<String>,
         operation_deadline_unix_ms: u64,

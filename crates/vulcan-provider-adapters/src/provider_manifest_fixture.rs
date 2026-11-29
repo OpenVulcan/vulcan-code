@@ -699,7 +699,7 @@ async fn execute_provider_manifest_execution_fixture(
         fixture.arguments,
     )?;
     let arguments = if operation.upload_bindings.is_empty() {
-        canonical_arguments
+        canonical_arguments.into()
     } else {
         let credential_profile = entry.credential_profiles.first().ok_or_else(|| {
             format!(
@@ -1670,7 +1670,76 @@ fn normalized_output_kind(output: &ProviderToolNormalizedOutput) -> &'static str
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
+
+    /// Checks that large local references and a mask reach the image-edit endpoint in order.
+    /// 验证较大的本地参考图与遮罩按正确顺序到达图片编辑端点。
+    #[tokio::test]
+    async fn image_edit_sends_large_local_references_and_mask() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+
+        // The executable fixture supplies the actual OpenAI image-edit request contract.
+        // 可执行夹具提供实际的 OpenAI 图片编辑请求契约。
+        let assets_root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../vulcan-runtime-assets/resources/provider-manifests");
+        // Keep the request above the former template limit and below the loopback server limit.
+        // 让请求超过旧模板上限，同时低于回环服务器上限。
+        let mut fixture: ProviderManifestExecutionFixture = serde_json::from_str(
+            &fs::read_to_string(
+                assets_root.join("fixtures/openai-public-api-gpt-image-2.5-edit.json"),
+            )
+            .expect("read the image edit fixture"),
+        )
+        .expect("parse the image edit fixture");
+        // Each local input has a distinct payload so ordering and mask placement are observable.
+        // 各本地输入使用不同内容，以验证顺序和遮罩位置。
+        let workspace = tempfile::tempdir().expect("create a fixture workspace");
+        // Write bytes to the workspace and construct the corresponding wire references.
+        // 将字节写入工作区，并构造对应的线上引用。
+        let [first, second, mask] = [("first.png", 384), ("second.png", 384), ("mask.png", 128)]
+            .map(|(name, kib)| {
+                // The fixture exercises file transport without performing pixel decoding.
+                // 夹具验证文件传输，图片像素由上游解码。
+                let bytes = vec![name.as_bytes()[0]; kib * 1024];
+                fs::write(workspace.path().join(name), &bytes).expect("write the media input");
+                format!("data:image/png;base64,{}", STANDARD.encode(bytes))
+            });
+        fixture.arguments["source_paths"] = json!(["first.png", "second.png"]);
+        fixture.arguments["mask_path"] = json!("mask.png");
+        fixture
+            .arguments
+            .as_object_mut()
+            .expect("tool arguments must be an object")
+            .remove("markup_path");
+        // The loopback verifier compares the complete request JSON, including the encoded uploads.
+        // 回环验证器比对完整请求 JSON，包括编码后的上传内容。
+        let body = fixture
+            .interactions
+            .iter_mut()
+            .find(|interaction| interaction.method == "POST")
+            .and_then(|interaction| interaction.expected_json_body.as_mut())
+            .and_then(Value::as_object_mut)
+            .expect("edit fixture must require a JSON request");
+        body.remove("markup");
+        body.insert(
+            String::from("images"),
+            json!([{"image_url": first}, {"image_url": second}]),
+        );
+        body.insert(String::from("mask"), json!({"image_url": mask}));
+
+        // Successful execution proves that the local upload path reaches the wire and decodes the response.
+        // 执行成功表示本地上传路径到达传输层，并成功解码响应。
+        let result = execute_provider_manifest_execution_fixture(
+            fixture,
+            &workspace.path().join("image-edit.json"),
+            &assets_root.join("manifests"),
+        )
+        .await
+        .expect("valid reference images and PNG mask must reach the edit endpoint");
+        assert_eq!(result.output_kind, "resources");
+    }
 
     /// Builds the executable VideoExtend fixture as one ordinary manifest document.
     /// 把可执行 VideoExtend fixture 构建为一份普通 Manifest 文档。

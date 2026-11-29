@@ -273,7 +273,7 @@ pub(super) fn validate_request_projection_guards_before_encoding(
                 _ => false,
             };
             if request_field_only {
-                apply_mapping_step(request, &mut preflight, step)?;
+                apply_mapping_step(request, &mut preflight, step, None)?;
             }
         }
     }

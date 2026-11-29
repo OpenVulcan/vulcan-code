@@ -121,6 +121,7 @@ fn request_profile_rejects_non_object_target_ancestor_without_panic() {
         &[profile],
         "vendor-model",
         json!({"reasoning": "provider-default"}),
+        None,
     )
     .expect_err("scalar ancestor must fail closed");
     assert!(error.contains("non-object"), "{error}");
@@ -155,6 +156,7 @@ fn thinking_budget_projection_respects_output_limits_and_integer_bounds() {
             std::slice::from_ref(&profile),
             "budget-model",
             json!({"max_tokens":limit,"thinking":{"type":"enabled","budget_tokens":budget}}),
+            None,
         )
         .unwrap();
         assert_eq!(projected["thinking"]["budget_tokens"], expected);
@@ -168,7 +170,8 @@ fn thinking_budget_projection_respects_output_limits_and_integer_bounds() {
             project_json_request_profiles(
                 std::slice::from_ref(&profile),
                 "budget-model",
-                body.clone()
+                body.clone(),
+                None,
             )
             .unwrap(),
             body,
@@ -180,6 +183,7 @@ fn thinking_budget_projection_respects_output_limits_and_integer_bounds() {
                 std::slice::from_ref(&profile),
                 "budget-model",
                 json!({"max_tokens":32768,"thinking":{"budget_tokens":invalid}}),
+                None,
             )
             .is_err()
         );
@@ -188,6 +192,7 @@ fn thinking_budget_projection_respects_output_limits_and_integer_bounds() {
                 std::slice::from_ref(&profile),
                 "budget-model",
                 json!({"max_tokens":invalid,"thinking":{"budget_tokens":16000}}),
+                None,
             )
             .is_err()
         );
@@ -197,6 +202,7 @@ fn thinking_budget_projection_respects_output_limits_and_integer_bounds() {
             &[profile],
             "budget-model",
             json!({"max_tokens":1024,"thinking":{"budget_tokens":16000}}),
+            None,
         )
         .is_err()
     );

@@ -3,6 +3,7 @@
 
 use super::json_template::render_complete_json_template;
 use super::{ProviderExecutionFailure, ProviderExecutionRoute, pre_dispatch_failure};
+use crate::upload_engine::InlineDataUrlBudget;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -24,7 +25,7 @@ pub(super) fn apply_request_projection_profiles(
 ) -> Result<(), ProviderExecutionFailure> {
     for profile in &route.request_projection_profiles {
         for step in &profile.steps {
-            apply_mapping_step(request, encoded, step)?;
+            apply_mapping_step(request, encoded, step, None)?;
         }
     }
     Ok(())
@@ -49,7 +50,7 @@ pub(crate) fn execute_request_profile_fixture(
     model_id: &str,
     body: Value,
 ) -> Result<Value, String> {
-    project_json_request_profiles(std::slice::from_ref(profile), model_id, body)
+    project_json_request_profiles(std::slice::from_ref(profile), model_id, body, None)
 }
 
 /// Applies an ordered request-profile chain to a JSON provider-operation body.
@@ -59,9 +60,9 @@ pub(crate) fn execute_request_profile_fixture(
 /// 参数
 /// `profiles` are frozen payloads from one manifest generation, `model_id` is the exact
 /// provider-tool target identity used by bounded templates, and `body` is the canonical JSON
-/// operation body after upload materialization.
+/// operation body after upload materialization. `inline_data_urls` contains its upload allowance.
 /// `profiles` 是同一清单代际冻结的载荷，`model_id` 是受限模板使用的精确供应商工具目标身份，
-/// `body` 是上传物化后的规范 JSON 操作正文。
+/// `body` 是上传物化后的规范 JSON 操作正文，`inline_data_urls` 记录对应的已准入上传额度。
 ///
 /// # Returns
 /// 返回值
@@ -71,6 +72,7 @@ pub(crate) fn project_json_request_profiles(
     profiles: &[crate::provider_manifest::RequestProjectionProfile],
     model_id: &str,
     body: Value,
+    inline_data_urls: Option<&InlineDataUrlBudget>,
 ) -> Result<Value, String> {
     let request = AiExecutionRequest {
         operation: vulcan_ai_contract::AiOperation::ConversationRespond,
@@ -99,7 +101,7 @@ pub(crate) fn project_json_request_profiles(
     };
     for profile in profiles {
         for step in &profile.steps {
-            apply_mapping_step(&request, &mut encoded, step)
+            apply_mapping_step(&request, &mut encoded, step, inline_data_urls)
                 .map_err(|failure| failure.error.message)?;
         }
     }
@@ -361,7 +363,7 @@ fn apply_response_mapping_step(
         }
         crate::provider_manifest::MappingStep::RebuildJsonTemplate { template } => {
             let source = body.clone();
-            let rendered = render_complete_json_template(template, &source, "")
+            let rendered = render_complete_json_template(template, &source, "", None)
                 .map_err(ProtocolConversionError::new)?;
             if !rendered.is_object() {
                 return Err(ProtocolConversionError::new(
@@ -439,10 +441,16 @@ fn write_or_delete_response(
 
 /// Applies one closed mapping step to the encoded wire request.
 /// 把一个封闭映射步骤应用到编码 Wire 请求。
+///
+/// `request` provides the route facts, `encoded` holds the body modified by `step`, and
+/// `inline_data_urls` is present when operation uploads were admitted. Failure aborts projection.
+/// `request` 提供路由信息，`encoded` 持有由 `step` 修改的正文，`inline_data_urls` 记录已准入的操作上传。
+/// 失败时终止投影。
 pub(super) fn apply_mapping_step(
     request: &AiExecutionRequest,
     encoded: &mut EncodedWireRequest,
     step: &crate::provider_manifest::MappingStep,
+    inline_data_urls: Option<&InlineDataUrlBudget>,
 ) -> Result<(), ProviderExecutionFailure> {
     if !encoded.body.is_object() {
         return Err(pre_dispatch_failure(
@@ -617,9 +625,9 @@ pub(super) fn apply_mapping_step(
             }
         }
         crate::provider_manifest::MappingStep::RebuildJsonTemplate { template } => {
-            let source = body.clone();
-            let rendered = render_complete_json_template(template, &source, &request.model_id)
-                .map_err(pre_dispatch_failure)?;
+            let rendered =
+                render_complete_json_template(template, body, &request.model_id, inline_data_urls)
+                    .map_err(pre_dispatch_failure)?;
             if !rendered.is_object() {
                 return Err(pre_dispatch_failure(
                     "Manifest request JSON template must render an object body.",

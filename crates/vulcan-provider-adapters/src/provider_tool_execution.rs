@@ -4,6 +4,7 @@
 use crate::provider_task::{
     ProviderAsyncTaskPoll, ProviderAsyncTaskRecoveryContext, ProviderAsyncTaskStart,
 };
+use crate::upload_engine::MaterializedOperationArguments;
 use crate::{
     AuthenticationProjection, CredentialExecutionSecret, ProviderToolAdapterKind,
     ProviderToolExecutionKind, ProviderToolExecutionResult, ProviderToolExtractFailure,
@@ -249,7 +250,7 @@ pub(crate) async fn execute_provider_tool(
     target: &ProviderToolTarget,
     request_profiles: &[crate::provider_manifest::RequestProjectionProfile],
     response_profiles: &[crate::provider_manifest::ResponseProjectionProfile],
-    arguments: Value,
+    arguments: MaterializedOperationArguments,
     secret: &CredentialExecutionSecret,
 ) -> Result<ProviderToolExecutionResult, String> {
     ensure_operation_profiles_supported(target, request_profiles, response_profiles)?;
@@ -259,6 +260,23 @@ pub(crate) async fn execute_provider_tool(
             target.target_id
         ));
     }
+    // Keep the canonical arguments available for response decoding and pass the same upload
+    // allowance to every supported request projection.
+    // 保留规范参数以解码响应，并将同一份上传额度用于各种受支持的请求投影。
+    let MaterializedOperationArguments {
+        body: canonical_arguments,
+        inline_data_urls,
+    } = arguments;
+    // Project the canonical body for the frozen target, returning a wire body or validation error.
+    // 为冻结目标投影规范正文，返回线上正文或校验错误。
+    let project_arguments = || {
+        crate::execution::project_json_request_profiles(
+            request_profiles,
+            target.upstream_target_id.as_str(),
+            canonical_arguments.clone(),
+            Some(&inline_data_urls),
+        )
+    };
     // The manifest-selected execution kind is authoritative. Every production target now uses
     // the same bounded declarative codec and no runtime branch is selected from a provider name.
     // Manifest 选择的执行族具有权威性。所有生产目标现在使用同一套有界声明式编解码器，
@@ -273,12 +291,7 @@ pub(crate) async fn execute_provider_tool(
                     | ProviderToolOutputKind::Extract
             ) =>
         {
-            let canonical_arguments = arguments;
-            let projected_arguments = crate::execution::project_json_request_profiles(
-                request_profiles,
-                target.upstream_target_id.as_str(),
-                canonical_arguments.clone(),
-            )?;
+            let projected_arguments = project_arguments()?;
             // Keep the status available to the speech outcome decoder before formatting failures.
             // 先保留 HTTP 状态供语音结果解码，再格式化失败。
             let (status, body) = execute_generic_json_sync_request_with_headers(
@@ -318,12 +331,7 @@ pub(crate) async fn execute_provider_tool(
                 ProviderToolOutputKind::Text | ProviderToolOutputKind::Resources
             ) =>
         {
-            let canonical_arguments = arguments;
-            let projected_arguments = crate::execution::project_json_request_profiles(
-                request_profiles,
-                target.upstream_target_id.as_str(),
-                canonical_arguments.clone(),
-            )?;
+            let projected_arguments = project_arguments()?;
             execute_generic_json_sse_request(
                 http,
                 entry,
@@ -351,12 +359,7 @@ pub(crate) async fn execute_provider_tool(
                 ProviderToolOutputKind::Text | ProviderToolOutputKind::Resources
             ) =>
         {
-            let canonical_arguments = arguments;
-            let projected_arguments = crate::execution::project_json_request_profiles(
-                request_profiles,
-                target.upstream_target_id.as_str(),
-                canonical_arguments.clone(),
-            )?;
+            let projected_arguments = project_arguments()?;
             execute_generic_multipart_sse_request(http, entry, target, secret, &projected_arguments)
                 .await
                 .and_then(|value| {
@@ -398,12 +401,7 @@ pub(crate) async fn execute_provider_tool(
                     | ProviderToolOutputKind::Extract
             ) =>
         {
-            let canonical_arguments = arguments;
-            let call_arguments = crate::execution::project_json_request_profiles(
-                request_profiles,
-                target.upstream_target_id.as_str(),
-                canonical_arguments.clone(),
-            )?;
+            let call_arguments = project_arguments()?;
             execute_generic_mcp_http_call(http, entry, target, secret, &call_arguments)
                 .await
                 .and_then(|body| {
@@ -419,12 +417,7 @@ pub(crate) async fn execute_provider_tool(
         ProviderToolExecutionKind::ConversationMediaAnalyze
             if target.contract.output.kind == ProviderToolOutputKind::Text =>
         {
-            let canonical_arguments = arguments;
-            let projected_arguments = crate::execution::project_json_request_profiles(
-                request_profiles,
-                target.upstream_target_id.as_str(),
-                canonical_arguments.clone(),
-            )?;
+            let projected_arguments = project_arguments()?;
             let text = execute_generic_openai_chat_sse_request(
                 http,
                 entry,
@@ -1137,7 +1130,7 @@ pub(crate) struct ProviderAsyncExecutionContext<'a> {
 /// 返回供应商确认的任务身份与非秘密恢复上下文。
 pub(crate) async fn start_provider_async_task(
     context: ProviderAsyncExecutionContext<'_>,
-    arguments: Value,
+    arguments: MaterializedOperationArguments,
     async_execution: Option<&crate::provider_manifest::AsyncOperationDeclaration>,
 ) -> Result<ProviderAsyncTaskStart, String> {
     ensure_operation_profiles_supported(
@@ -1395,16 +1388,24 @@ fn decode_json_pointer_segment(segment: &str) -> Result<String, String> {
 
 /// Starts one adapter-free JSON task through its manifest-owned start and task-id contracts.
 /// 通过 Manifest 持有的启动与任务标识契约启动一个无具名适配器 JSON 任务。
+///
+/// `context` freezes the route, `arguments` carries admitted uploads, and `lifecycle` declares the
+/// start request and recovery fields. Returns a confirmed task or an execution error.
+/// `context` 冻结路由，`arguments` 携带已准入上传，`lifecycle` 声明启动请求与恢复字段。
+/// 返回已确认的任务或执行错误。
 async fn start_generic_json_async_task(
     context: &ProviderAsyncExecutionContext<'_>,
-    arguments: Value,
+    arguments: MaterializedOperationArguments,
     lifecycle: &crate::provider_manifest::GenericJsonAsyncLifecycleDeclaration,
 ) -> Result<ProviderAsyncTaskStart, String> {
-    let canonical_arguments = arguments;
+    // Retain the canonical body for start headers and the existing recovery rules.
+    // 保留规范正文以生成启动请求头并应用现有恢复规则。
+    let canonical_arguments = arguments.body;
     let arguments = crate::execution::project_json_request_profiles(
         context.request_profiles,
         context.target.upstream_target_id.as_str(),
         canonical_arguments.clone(),
+        Some(&arguments.inline_data_urls),
     )?;
     let start_headers = provider_tool_start_headers(context.target, &canonical_arguments)?;
     let (status, text) = execute_generic_json_sync_request_with_headers(

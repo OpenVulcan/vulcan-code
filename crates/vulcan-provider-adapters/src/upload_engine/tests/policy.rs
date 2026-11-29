@@ -35,6 +35,7 @@ async fn materialize_host_sources(
         arguments,
     )
     .await
+    .map(|arguments| arguments.body)
 }
 
 /// Materializes one direct local image path through the production operation engine.
@@ -67,6 +68,7 @@ async fn materialize_direct_local_source(
         serde_json::json!({"source_paths": reference, "prompt": "describe"}),
     )
     .await
+    .map(|arguments| arguments.body)
 }
 
 /// Builds a host proof for exact fixture `path`, `reference` and `bytes`, preserving the original image name.
@@ -571,7 +573,10 @@ async fn operation_policy_materializes_small_video_without_fake_upload_progress(
     )
     .await
     .expect("small inline video");
-    assert_eq!(materialized["source_images"], "data:video/mp4;base64,YWJj");
+    assert_eq!(
+        materialized.body["source_images"],
+        "data:video/mp4;base64,YWJj"
+    );
 }
 
 /// Applies each interface's count to one physical upload while preflighting every binding before dispatch.
@@ -619,11 +624,11 @@ async fn operation_policy_preflights_all_bindings_with_per_upload_count() {
         credential_profile: &dummy_credential_profile(), channels: &[inline], progress: None, cancellation: &MediaUploadCancellation::new(), model_id: None, workspace_root: None, fixture_loopback_origin: None,
     }, &operation, serde_json::json!({"source_paths":["data:image/png;base64,YWJj", "data:image/png;base64,YWJj"], "second_source":"data:image/png;base64,YWJj"})).await.expect("per-upload item count");
     assert_eq!(
-        result["source_images"]
+        result.body["source_images"]
             .as_array()
             .expect("original array shape")
             .len(),
         2
     );
-    assert_eq!(result["second_image"], "data:image/png;base64,YWJj");
+    assert_eq!(result.body["second_image"], "data:image/png;base64,YWJj");
 }

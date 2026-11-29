@@ -422,7 +422,7 @@ impl PublicAiRuntime {
                                     )
                                 })?;
                             let provider_reference = provider_tool_materialized_reference(
-                                &arguments,
+                                &arguments.body,
                                 &preflight.binding,
                             )
                             .map_err(|error| {
@@ -475,7 +475,7 @@ impl PublicAiRuntime {
                     }
                 }
             }
-            _ => arguments,
+            _ => arguments.into(),
         };
         if resolved.target.execution.execution_kind
             == crate::ProviderToolExecutionKind::HttpJsonAsyncPoll
