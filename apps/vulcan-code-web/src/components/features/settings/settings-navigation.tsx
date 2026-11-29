@@ -102,7 +102,7 @@ export interface SettingsSubAreaGroup {
 // Parameters: area is any stored or deep-linked page id; returns the id shown as current in the navigation.
 // 参数：area 为任意已保存或深链接的页面标识；返回在导航中显示为当前页的标识。
 export function normalizeSettingsSubArea(area: SettingsSubAreaId): SettingsSubAreaId {
-  if (area === "prompt-composer") return "context-basics";
+  if (area === "prompt-composer" || area === "economy-mode") return "context-basics";
   if (area === "changelog") return "app-update";
   // Providers, accounts, models and capability routing share the merged model services page.
   // 供应商、账号、模型与能力分配共用合并后的模型服务页。
@@ -154,7 +154,6 @@ export function settingsSubAreaGroups(t: ReturnType<typeof useI18n>["t"]): Setti
         { id: "openvulcan-account", label: t("settings.openvulcanAccount"), icon: <VulcanSymbol className="vk-nav-symbol" />, description: t("settings.openvulcanAccount.description") },
         { id: "model-providers", label: t("settings.modelProviders"), icon: <ServerCog size={16} />, description: t("settings.modelProviders.description") },
         { id: "subagent-models", label: t("settings.subagentModels"), icon: <Bot size={16} />, description: t("settings.subagentModels.description") },
-        { id: "economy-mode", label: t("economy.title"), icon: <SlidersHorizontal size={16} />, description: t("economy.scope") },
       ],
     },
     {

@@ -28,14 +28,15 @@ describe("settingsSubAreaGroups", () => {
 
   // Each model settings page should be reachable exactly once, regardless of menu order.
   // 模型设置的每个页面都应当有且仅有一个入口，不依赖菜单顺序。
-  it("lists each account, model service, subagent and economy settings page once in the models group", () => {
+  it("lists each account, model service and subagent settings page once in the models group", () => {
     const groups = settingsSubAreaGroups(testTranslator);
     // Count matching page identities within the models group.
     // 在模型分组中统计与页面标识匹配的入口。
     const modelPages = groups.filter((group) => group.id === "models").flatMap((group) => group.items);
-    for (const page of ["openvulcan-account", "model-providers", "subagent-models", "economy-mode"]) {
+    for (const page of ["openvulcan-account", "model-providers", "subagent-models"]) {
       expect(modelPages.filter((item) => item.id === page)).toHaveLength(1);
     }
+    expect(groups.flatMap((group) => group.items).some((item) => item.id === "economy-mode")).toBe(false);
   });
 
   // Exposes the visible acceptance surface from the about group.
@@ -58,6 +59,7 @@ describe("normalizeSettingsSubArea", () => {
     expect(normalizeSettingsSubArea("credential-management")).toBe("model-providers");
     expect(normalizeSettingsSubArea("model-list")).toBe("model-providers");
     expect(normalizeSettingsSubArea("prompt-composer")).toBe("context-basics");
+    expect(normalizeSettingsSubArea("economy-mode")).toBe("context-basics");
     expect(normalizeSettingsSubArea("changelog")).toBe("app-update");
     expect(normalizeSettingsSubArea("notifications")).toBe("notifications");
   });

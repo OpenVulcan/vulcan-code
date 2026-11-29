@@ -23,7 +23,6 @@ import { AppUpdateSettingsArea } from "@/components/features/settings/app-update
 import { ModelServicesArea } from "@/components/features/settings/model-services/model-services-area";
 import { OpenVulcanAccountArea } from "@/components/features/account/openvulcan-account-area";
 import { ContextBasicsSettingsArea } from "@/components/features/settings/context-basics-settings";
-import { EconomySettingsArea } from "./economy-settings-area";
 import { SettingsPage } from "@/components/features/settings/settings-layout";
 import { NotificationSettingsArea } from "@/components/features/settings/notification-settings-area";
 import { AppearanceSettingsArea } from "@/components/features/settings/appearance-settings-area";
@@ -130,7 +129,6 @@ function SettingsRoutedPage(props: SettingsFeatureContentProps) {
   if (props.activeSettingsSubArea === "visual-lab") {
     return <VisualLabSettingsArea />;
   }
-  if (props.activeSettingsSubArea === "economy-mode") return <EconomySettingsArea />;
   if (props.activeSettingsSubArea === "appearance") {
     return <AppearanceSettingsArea />;
   }
@@ -151,12 +149,13 @@ function SettingsRoutedPage(props: SettingsFeatureContentProps) {
   }
   // The retired composer page resolves to basics while preserving its useful default setting.
   // 已移除的输入组合页跳转到基础设置，并保留有用的默认设置。
-  if (props.activeSettingsSubArea === "context-basics" || props.activeSettingsSubArea === "prompt-composer") {
+  if (normalizeSettingsSubArea(props.activeSettingsSubArea) === "context-basics") {
     return (
       <ContextBasicsSettingsArea
         actions={props.actions}
         retrySettings={props.workbench.providerRetry}
         commandShell={props.workbench.hostTools?.commandShell}
+        initialSection={props.activeSettingsSubArea === "economy-mode" ? "context" : undefined}
         onOpenUsageStatistics={props.onOpenUsageStatistics}
         outputStyleSettings={<SessionDefaultsSettings actions={props.actions} workbench={props.workbench} />}
         systemPromptSettings={<SystemPromptSettingsCard projects={props.workbench.projects} />}

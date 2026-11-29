@@ -211,6 +211,11 @@
 }
 .vk-composer-tools { flex: 1 1 auto; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--vk-u) * 1.5); }
 .vk-composer-end { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; justify-content: flex-end; gap: calc(var(--vk-u) * 1.5); }
+/* Match the other composer controls and keep both choices together when the toolbar wraps. */
+/* 与输入区其他控件对齐，工具栏换行时保持两项选择在同一组内。 */
+.vk-composer-economy { flex: none; }
+.vk-composer-economy > .vk-seg-item { gap: var(--vk-u); padding-inline: calc(var(--vk-u) * 1.5); font-size: var(--vk-fs-xs); }
+.vk-composer-economy .vk-economy-exp { height: calc(var(--vk-u) * 4); padding-inline: var(--vk-u); font-size: var(--vk-fs-2xs); }
 
 /* Send is the one ember control in the composer; an empty or blocked draft recesses it. */
 /* 发送是输入区唯一的余烬色控件；空草稿或受阻草稿使其内凹。 */
@@ -551,11 +556,15 @@ button.vk-attach-warn { right: 6px; bottom: 6px; color: var(--vk-warn); }
 .vk-progress-row[data-status="completed"] > span { color: var(--vk-ink-3); text-decoration: line-through; }
 
 /* ---------- Narrow stages ---------- */
+/* Let the toolbar wrap as a whole before the left controls and the send cluster need separate rows. */
+/* 左侧控件和发送区需要分行前，让整个工具栏共同参与换行。 */
+@container vk-chat (max-width: 52em) {
+  .vk-composer-bar { flex-wrap: wrap; justify-content: flex-start; gap: 4px; padding: 6px; }
+  .vk-composer-tools { display: contents; }
+  .vk-composer-end { margin-inline-start: auto; max-width: 100%; }
+}
 @container vk-chat (max-width: 46em) {
   .vk-dock { bottom: calc(var(--vk-u) * 2.5); max-width: calc(100% - var(--vk-u) * 5); }
-  .vk-composer-bar { flex-wrap: wrap; gap: 4px; padding: 6px; }
-  .vk-composer-tools { display: contents; }
-  .vk-composer-end { margin-left: auto; max-width: 100%; }
   .vk-composer > .vk-textarea {
     /* The same line bound, also kept within part of a short viewport. 同一行数边界，同时不超过矮视口的一部分。 */
     max-height: min(var(--vk-composer-max-height), 60dvh);

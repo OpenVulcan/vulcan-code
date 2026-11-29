@@ -5,6 +5,7 @@ import { toast } from "@/ui-kit/primitives/toast"
 
 import { PageActionBar } from "@/components/page"
 import { ContextWindowPolicyEditor } from "@/components/features/settings/context-window-policy-editor"
+import { EconomySettingsArea } from "@/components/features/settings/economy-settings-area"
 import { ModelContextWindowDefaultsList } from "@/components/features/settings/model-context-window-defaults"
 import { ProviderRetrySettingsArea } from "@/components/features/settings/provider-retry-settings"
 import { MediaDeliveryPolicyCard } from "@/components/features/settings/media-delivery-policy-card"
@@ -446,13 +447,16 @@ export function ContextBasicsSettingsArea(props: {
   // Opens an actually installed statistics mount; absence leaves the optional link hidden.
   // 打开实际安装的统计挂载；缺少挂载时不显示可选链接。
   onOpenUsageStatistics?: () => void
+  // Retired economy page links open the context tab in Basic Settings.
+  // 旧节约模式页面的链接打开基础设置的上下文页签。
+  initialSection?: "context"
 }) {
   // t resolves localized settings copy.
   // t 解析本地化设置文案。
   const { t } = useI18n()
   // Keep category selection independent of the mounted editors so unsaved drafts survive navigation.
   // 分类选择独立于已挂载编辑器，使未保存草稿在导航切换后保留。
-  const [activeSection, setActiveSection] = React.useState(props.outputStyleSettings ? "conversation" : "context")
+  const [activeSection, setActiveSection] = React.useState<string>(props.initialSection ?? (props.outputStyleSettings ? "conversation" : "context"))
   // Localized category entries retain the existing feature availability and save ownership.
   // 本地化分类保持现有功能可用性及保存归属。
   const sections = [
@@ -505,7 +509,7 @@ export function ContextBasicsSettingsArea(props: {
           onServiceReconnected={loadSnapshot}
         />
       ) : null}
-      <div className="context-basics-tabs">
+      <div className="context-basics-tabs vk-form-loose">
         {props.outputStyleSettings ? <section className="vk-form-prefs" hidden={activeSection !== "conversation"}>{props.outputStyleSettings}</section> : null}
         {props.systemPromptSettings ? <section hidden={activeSection !== "system-prompt"}>{props.systemPromptSettings}</section> : null}
         {snapshot ? (
@@ -514,6 +518,13 @@ export function ContextBasicsSettingsArea(props: {
             {/* 仅采用已保存分区，避免迟到的完整快照使另一独立编辑器倒退。 */}
             <section hidden={activeSection !== "context"}>
               <SystemContextWindowPolicyCard onSaved={(next) => setSnapshot((current) => current ? { ...current, contextWindowPolicyOverrides: next.contextWindowPolicyOverrides } : next)} policy={snapshot.contextWindowPolicyOverrides} defaults={snapshot.contextWindowPolicyDefaults} />
+            </section>
+            <section hidden={activeSection !== "context"}>
+              <EconomySettingsArea
+                defaults={snapshot.defaultEconomyWindow}
+                onSaved={(window) => setSnapshot((current) => current && { ...current, economyWindow: window })}
+                window={snapshot.economyWindow}
+              />
             </section>
             <section hidden={activeSection !== "nodes"}>
               <ContextCompactionWindowNodesCard nodes={snapshot.contextCompactionWindowNodes} onSaved={(next) => setSnapshot((current) => current ? { ...current, contextCompactionWindowNodes: next.contextCompactionWindowNodes } : next)}>

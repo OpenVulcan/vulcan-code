@@ -73,6 +73,7 @@ import { useComposerSessionSettings } from "@/components/composer/composer-panel
 import type { AnswerMode, AnswerModeOwner } from "@/service/answer-mode";
 import type { PermissionModeOwner } from "@/components/composer/composer-panel/use-composer-permission-mode";
 import { ComposerPermissionModeControl } from "@/components/composer/composer-permission-mode-control";
+import { ComposerEconomyMode } from "@/components/composer/composer-economy-mode";
 import { useComposerAttachmentPreparation } from "@/components/composer/composer-panel/use-composer-attachment-preparation";
 import { useComposerAttachmentRemoval } from "@/components/composer/composer-panel/use-composer-attachment-removal";
 import { useComposerAttachmentSubmissionGate } from "@/components/composer/composer-panel/attachment-submission-gate";
@@ -886,8 +887,6 @@ export function ComposerPanel(props: {
               conversationId={props.conversationId}
               providers={props.providers}
               sessionModelLabel={activeModelChoice?.modelName}
-              draftEconomyEnabled={draftSessionSettings.economyEnabled}
-              onDraftEconomyChange={draftSessionSettings.setEconomyEnabled}
               draftOutputStyleId={draftSessionSettings.outputStyleId}
               onOutputStyleChange={handleOutputStyleChange}
               outputStyleCatalog={props.outputStyleCatalog}
@@ -929,6 +928,7 @@ export function ComposerPanel(props: {
               onConflictChange={setProviderToolSettingsBlocked}
               onDraftSettingsChange={draftSessionSettings.setProviderToolSettings}
             />
+            <ComposerEconomyMode draft={draftSessionSettings} key={draftSlotKey} sessionId={props.conversationId} />
             {activeProviderModelSummary?.model.supportsSecondaryRoutes && secondaryRouteProviderId ? (
               <ModelSecondaryRouteControl
                 modelId={activeProviderModelSummary.model.id}

@@ -301,6 +301,7 @@
 .context-basics-head { display: flex; align-items: flex-start; justify-content: space-between; gap: calc(var(--vk-u) * 4); padding-bottom: calc(var(--vk-u) * 4); border-bottom: var(--vk-bw) solid var(--vk-line-soft); }
 .context-basics-head > div { display: grid; gap: calc(var(--vk-u) * 1.5); min-width: 0; }
 .context-basics-head h3 { margin: 0; color: var(--vk-ink); font-size: var(--vk-fs-lg); font-weight: 600; line-height: var(--vk-lh-tight); }
+.context-basics-economy-title { display: flex; flex-wrap: wrap; align-items: center; gap: calc(var(--vk-u) * 2); }
 .context-basics-head p { margin: 0; color: var(--vk-ink-2); font-size: var(--vk-fs-sm); line-height: var(--vk-lh-ui); }
 .context-basics-head p.vk-form-note { color: var(--vk-ink-3); font-size: var(--vk-fs-xs); }
 fieldset.context-basics-rows { min-width: 0; margin: 0; padding: 0; border: 0; }

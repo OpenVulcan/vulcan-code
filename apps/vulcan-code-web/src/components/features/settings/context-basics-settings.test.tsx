@@ -23,6 +23,8 @@ const service = vi.hoisted(() => {
     newSessionContextCompactionWindowNodeId: null,
     modelContextWindowDefaults: [], modelContextWindowCandidates: [], customContextWindowMinTokens: 100_000,
     usageRefreshIntervalSeconds: 300,
+    economyWindow: { triggerTurns: 40, batchTurns: 20 },
+    defaultEconomyWindow: { triggerTurns: 40, batchTurns: 20 },
   }
   return { snapshot, load: vi.fn(async () => snapshot), savePolicy: vi.fn(async (policy: unknown) => ({ ...snapshot, contextWindowPolicyOverrides: policy })) }
 })
@@ -34,6 +36,7 @@ vi.mock("@/service/settings-actions-service", () => ({
   savePublicAiNewSessionContextWindowDefault: vi.fn(),
   savePublicAiModelContextWindowDefault: vi.fn(),
   savePublicAiUsageRefreshSettings: vi.fn(),
+  saveEconomyWindow: vi.fn(),
 }))
 vi.mock("./provider-retry-settings", () => ({ ProviderRetrySettingsArea: () => <span>retry editor</span> }))
 vi.mock("./media-delivery-policy-card", () => ({ MediaDeliveryPolicyCard: () => <span>media editor</span> }))
@@ -76,9 +79,16 @@ describe("context settings draft navigation", () => {
       const contextTab = tabs.find((tab) => tab.textContent === "对话长度与压缩")
       expect(retryTab).toBeDefined()
       expect(contextTab).toBeDefined()
+      // Locate the two threshold controls in the visible Context panel, beside the mocked policy editor.
+      // 在可见的上下文面板中定位两个历史窗口阈值，主上下文策略编辑器在测试中已替换。
+      const economyFields = Array.from(container.querySelectorAll<HTMLInputElement>('.context-basics-tabs > section:not([hidden]) input[type="number"]'))
+      expect(economyFields.map((field) => Number(field.value))).toEqual([
+        service.snapshot.economyWindow.triggerTurns, service.snapshot.economyWindow.batchTurns,
+      ])
       await act(async () => retryTab!.click())
       expect(retryTab!.getAttribute("aria-current")).toBe("page")
       expect(container.querySelector('[aria-label="edit policy"]')?.closest('section[hidden]')).not.toBeNull()
+      expect(economyFields.every((field) => field.closest('section[hidden]') !== null)).toBe(true)
       await act(async () => contextTab!.click())
       expect(contextTab!.getAttribute("aria-current")).toBe("page")
       expect(container.querySelector('[aria-label="edit policy"]')?.textContent).toBe("80")

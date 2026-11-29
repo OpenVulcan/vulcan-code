@@ -9,6 +9,7 @@ import { loadMcpRuntimeSnapshot } from "@/service/mcp-settings-service";
 import { DEFAULT_THINKING_DISPLAY_MODE } from "@/components/conversation/thinking-display";
 import { ComposerEnterSendSettingsSection } from "@/components/features/settings/composer-enter-send-settings";
 import { publicAiSettingsWithInvalidDefaultFixture } from "@/test-fixtures/public-ai-settings";
+import { serviceClient } from "@/service/webui-service-runtime";
 import type { ComposerAttachmentSummary, PendingPromptSummary, PublicAiSessionProviderToolSettings } from "@/types";
 import { classifyDroppedComposerFiles, planComposerAttachments, prepareComposerAttachment, stageDroppedComposerFile } from "@/service/conversation-actions-service";
 
@@ -158,6 +159,69 @@ beforeEach(() => {
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
 afterEach(async () => { await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
+
+// Locates a usage-mode option in the real toolbar by its semantic control value.
+// 按语义控件值从真实输入区工具栏定位用量模式选项。
+function usageModeOption(mode: "normal" | "economy"): HTMLButtonElement {
+  return host.querySelector<HTMLButtonElement>(`.vk-composer-tools [aria-label="economy.mode"] [role="radio"][value="${mode}"]`)!;
+}
+
+it("switches the draft usage mode in the toolbar and sends the final choice with the first prompt", async () => {
+  // This prompt uses no optional capabilities, so the unrelated model fixture cannot block sending.
+  // 此提示不使用可选能力，因此独立的模型夹具不会阻止发送。
+  transport.loadSettings.mockResolvedValue({
+    ...publicAiSettingsWithInvalidDefaultFixture(),
+    providerToolEnabledCapabilities: [],
+    mediaUnderstandingSelections: {},
+  });
+  // Keep the draft owner stable while testing all transitions through the actual buttons.
+  // 通过真实按钮测试全部切换时保持草稿归属稳定。
+  const props = composerProps({ conversationId: null, isConversationRunning: false });
+  await mount(props);
+  expect(usageModeOption("normal").getAttribute("aria-checked")).toBe("true");
+  expect(usageModeOption("economy").querySelector('[data-slot="badge"]')).not.toBeNull();
+  await act(async () => usageModeOption("economy").click());
+  expect(usageModeOption("economy").getAttribute("aria-checked")).toBe("true");
+  await act(async () => usageModeOption("normal").click());
+  expect(usageModeOption("normal").getAttribute("aria-checked")).toBe("true");
+  await act(async () => usageModeOption("economy").click());
+  // Type via the native setter to exercise the same draft capture used by a user.
+  // 通过原生 setter 输入，使用与用户相同的草稿捕获路径。
+  const field = host.querySelector("textarea")!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, "First prompt");
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await pressEnter();
+  expect(props.onSubmitPrompt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    sessionSettings: expect.objectContaining({ economyEnabled: true }),
+  }));
+});
+
+it("uses Core revisions to enable economy mode and switch a saved session back", async () => {
+  // Only the economy preference RPCs use the synthetic session values.
+  // 仅节约模式偏好 RPC 使用合成会话值。
+  const originalRequest = serviceClient.request;
+  vi.spyOn(serviceClient, "subscribe").mockResolvedValue(() => {});
+  const request = vi.spyOn(serviceClient, "request").mockImplementation(async (method, params, options) => {
+    if (method === "service_session_economy_mode") return { enabled: false, pending: false, revision: 6 };
+    if (method === "service_set_session_economy_mode") {
+      const change = params as { enabled: boolean; expectedRevision: number };
+      return { enabled: change.enabled, pending: change.enabled, revision: change.expectedRevision + 1 };
+    }
+    return originalRequest(method, params, options);
+  });
+  await mount(composerProps({ isConversationRunning: false }));
+  expect(usageModeOption("normal").getAttribute("aria-checked")).toBe("true");
+  await act(async () => usageModeOption("economy").click());
+  expect(usageModeOption("economy").getAttribute("aria-checked")).toBe("true");
+  await act(async () => usageModeOption("normal").click());
+  expect(usageModeOption("normal").getAttribute("aria-checked")).toBe("true");
+  expect(request.mock.calls.filter(([method]) => method === "service_set_session_economy_mode").map(([, params]) => params)).toEqual([
+    { sessionId: "panel-test-session", enabled: true, expectedRevision: 6 },
+    { sessionId: "panel-test-session", enabled: false, expectedRevision: 7 },
+  ]);
+});
 
 it("opens the same conversation history action from slash and the plus menu", async () => {
   // Load the exact command as the current persisted composer draft.
