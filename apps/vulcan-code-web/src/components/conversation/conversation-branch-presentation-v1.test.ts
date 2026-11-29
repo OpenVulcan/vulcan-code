@@ -109,6 +109,45 @@ describe("V1 branch request configuration presentation", () => {
     expect(error.structured).not.toHaveProperty("model_id");
   });
 
+  // Failed API records can exist before a response from the Provider has been observed.
+  // 收到供应商响应之前也可能已经持久化失败的 API 记录。
+  it.each([
+    { timing: { prepared_at_ms: 1, completed_at_ms: 3 }, expected: "unknown" },
+    { timing: { prepared_at_ms: 1, dispatched_at_ms: 2, completed_at_ms: 3 }, expected: "dispatched" },
+  ])("projects a failed API as $expected from its transport evidence", ({ timing, expected }) => {
+    // The terminal stats and note match the persisted shape used by provider retry failures.
+    // 终态统计和提示与供应商重试失败的持久化结构一致。
+    const presentation = projectConversationBranchPresentationV1("session-request-config", [{
+      seq: 1, turn_id: 1, created_at_ms: 3, updated_at_ms: 3, event_revision: 1, visibility: "ui_only",
+      event: {
+        kind: "api_stats",
+        api_call_id: 1,
+        purpose: "main_generation",
+        provider: "fixture-provider",
+        profile: "openai-responses.v1",
+        model: "fixture-model",
+        usage: {},
+        status: "failed",
+        end_reason: "provider_error",
+        error: { category: "provider", error_code: "connect", message: "Fixture transport failure." },
+        continuation_eligibility: "allowed",
+        timing,
+      },
+    }, {
+      seq: 2, turn_id: 1, created_at_ms: 3, updated_at_ms: 3, event_revision: 1, visibility: "ui_only",
+      event: { kind: "display_note", api_call_id: 1, notice_kind: "provider_error", severity: "error", reason_code: "provider_error" },
+    }], EMPTY_RESOURCES, (key) => zhCNTranslations[key]);
+    // Find the diagnostic card and preserve explicit continuation independently of dispatch evidence.
+    // 查找诊断卡，显式继续资格独立于分派证据并予以保留。
+    const failure = presentation.messages.find((entry) => entry.role === "system");
+    expect(failure).toBeDefined();
+    expect(parseSystemProviderError(failure!.body)).toMatchObject({
+      dispatchOutcome: expected,
+      retryable: true,
+      upstreamCode: "connect",
+    });
+  });
+
   // The runtime's existing public-contract failure is the sole authority for the expanded JSON card.
   // 运行时既有公共契约失败是展开 JSON 错误卡的唯一权威。
   it("preserves structured producer errors without nesting or losing their route", () => {

@@ -1012,14 +1012,18 @@ function providerErrorBody(
   // The V1 balance category allows a user to Continue after replenishment, independently of automatic retry.
   // V1 余额类别允许用户充值后主动继续，与自动重试独立。
   const balanceInsufficient = error?.category === "balance" || event.notice_kind === "balance_insufficient";
+  // A terminal error can be recorded before the transport confirms dispatch.
+  // 终态错误可能早于传输层确认分派，因此要依据实际传输证据判断。
+  const dispatchObserved = apiStats?.timing.dispatched_at_ms !== undefined
+    || apiStats?.status === "dispatched"
+    || apiStats?.status === "in_progress"
+    || apiStats?.status === "completed";
   // Keep the expanded diagnostic compatible with ordinary single failures and paged retries.
   // 使展开诊断兼容普通单次失败及分页重试。
   const payload = compactionProviderError === null ? {
     category: balanceInsufficient ? "payment_required" : error?.category ?? event.notice_kind,
     stage: "terminal",
-    // An absent API receipt is not evidence that an external request was sent.
-    // 缺少 API 回执不能作为外部请求已经发出的证据。
-    dispatch_outcome: apiStats === undefined ? "unknown" : apiStats.status === "prepared" ? "not_dispatched" : "dispatched",
+    dispatch_outcome: dispatchObserved ? "dispatched" : apiStats?.status === "prepared" ? "not_dispatched" : "unknown",
     semantic_output_observed: false,
     side_effect_observed: false,
     terminal: true,
