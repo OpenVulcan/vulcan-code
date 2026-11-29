@@ -14,14 +14,16 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use vulcan_ai_contract::ReasoningEffort;
-use vulcan_llm_core::{OPENAI_RESPONSES_PROFILE_ID, ProtocolRegistry};
+use vulcan_llm_core::{
+    OPENAI_CODEX_RESPONSES_PROFILE_ID, OPENAI_RESPONSES_PROFILE_ID, ProtocolRegistry,
+};
 
 mod usage_accounting;
 
-/// Exercises complete and invalid headerless streams through the actual ChatGPT Plan HTTP route.
-/// 通过真实的 ChatGPT 套餐 HTTP 线路验证完整及无效的无响应头流。
+/// Verify missing media types and terminal events through the two subscription HTTP routes.
+/// 通过两条订阅 HTTP 线路验证媒体类型缺失及终态事件的处理。
 #[tokio::test]
-async fn chatgpt_plan_accepts_sse_without_content_type_and_still_requires_completion() {
+async fn openai_subscription_streams_without_content_type_still_require_completion() {
     // stream_body includes an assistant delta and an explicit successful terminal event.
     // stream_body 包含助手文本增量与显式成功终态事件。
     let stream_body = concat!(
@@ -29,9 +31,31 @@ async fn chatgpt_plan_accepts_sse_without_content_type_and_still_requires_comple
         "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"item_id\":\"msg_fixture\",\"delta\":\"OK\"}\n\n",
         "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_fixture\"}}\n\n",
     );
-    // cases exercise the single permitted omission and retain the existing HTTP and stream checks.
-    // cases 验证唯一允许省略响应头的情况，并保留既有的 HTTP 与流校验。
+    // Keep the status, declared type and terminal event independently observable for each route.
+    // 对各条线路独立检查状态码、声明类型与终态事件。
     let cases = [
+        ("codex-subscription", "200 OK", "", stream_body, None),
+        (
+            "codex-subscription",
+            "200 OK",
+            "",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_fixture\"}}\n\n",
+            Some("transport"),
+        ),
+        (
+            "codex-subscription",
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            stream_body,
+            Some("response_content_type"),
+        ),
+        (
+            "codex-subscription",
+            "202 Accepted",
+            "",
+            stream_body,
+            Some("response_content_type"),
+        ),
         ("chatgpt-plan", "200 OK", "", stream_body, None),
         (
             "chatgpt-plan",
@@ -68,9 +92,28 @@ async fn chatgpt_plan_accepts_sse_without_content_type_and_still_requires_comple
         reqwest::Client::builder().no_proxy().build().unwrap(),
         Arc::new(ProtocolRegistry::first_batch().unwrap()),
     );
-    // secret supplies a synthetic Bearer value to both loopback routes.
-    // secret 为两个环回线路提供合成 Bearer 值。
+    // The non-Codex routes require only a synthetic bearer value.
+    // 其余额度订阅或 API 线路仅需要合成 Bearer 值。
     let secret = crate::CredentialSecretEnvelope::new_api_key("test-key".into())
+        .unwrap()
+        .execution_secret()
+        .unwrap();
+    // Native Codex authentication also requires an account ID.
+    // Codex 原生认证还需要账号标识。
+    let codex_secret =
+        crate::CredentialSecretEnvelope::new(crate::CredentialSecretMaterial::OpenAiCodexOAuth {
+            tokens: crate::OAuthTokenSet {
+                access_token: "test-access-token".into(),
+                refresh_token: "test-refresh-token".into(),
+                issued_at_unix_ms: 1,
+                expires_at_unix_ms: 2,
+                scopes: Default::default(),
+                account_subject: None,
+                email: None,
+            },
+            id_token: None,
+            account_id: Some("test-account".into()),
+        })
         .unwrap()
         .execution_secret()
         .unwrap();
@@ -78,9 +121,16 @@ async fn chatgpt_plan_accepts_sse_without_content_type_and_still_requires_comple
         // listener changes only the network address of a manifest-backed route.
         // listener 仅更改基于清单的线路的网络地址。
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        // route keeps its original provider, entry and protocol identity.
-        // route 保留原始供应商、服务入口及协议身份。
-        let mut route = bundled_manifest_route("openai", entry, OPENAI_RESPONSES_PROFILE_ID);
+        // Pair each subscription's protocol with the credential its encoder expects.
+        // 为各订阅入口配对真实协议及其编码器所需的凭据类型。
+        let (protocol, credential) = if entry == "codex-subscription" {
+            (OPENAI_CODEX_RESPONSES_PROFILE_ID, &codex_secret)
+        } else {
+            (OPENAI_RESPONSES_PROFILE_ID, &secret)
+        };
+        // Preserve the bundled route identity while replacing only its destination for the test.
+        // 保留随包线路身份，测试时只替换目的地址。
+        let mut route = bundled_manifest_route("openai", entry, protocol);
         route.protocol_route.base_url_override =
             Some(format!("http://{}", listener.local_addr().unwrap()));
         // peer responds only after reading the actual outbound request.
@@ -108,7 +158,7 @@ async fn chatgpt_plan_accepts_sse_without_content_type_and_still_requires_comple
             .execute(
                 route,
                 minimal_request(),
-                secret.clone(),
+                credential.clone(),
                 "plan-stream-fixture".into(),
             )
             .collect::<Vec<_>>()
