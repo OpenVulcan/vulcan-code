@@ -510,7 +510,7 @@ pub(super) async fn add_public_ai_connection_with_secret(
             )
             .await;
             let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,
@@ -543,7 +543,7 @@ pub(super) async fn add_public_ai_connection_with_secret(
             )
             .await;
             let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,
@@ -981,7 +981,7 @@ pub(crate) async fn service_update_public_ai_connection(
                 rollback_management_secret_mutation(secret_store.as_ref(), &management_mutation)
                     .await;
             let restore_result = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,
@@ -1020,7 +1020,7 @@ pub(crate) async fn service_update_public_ai_connection(
                 rollback_management_secret_mutation(secret_store.as_ref(), &management_mutation)
                     .await;
             let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,
@@ -1636,7 +1636,7 @@ pub(super) async fn remove_public_ai_connection_inner(
             )
             .await;
             let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,
@@ -1692,7 +1692,7 @@ pub(super) async fn remove_public_ai_connection_inner(
             )
             .await;
             let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,

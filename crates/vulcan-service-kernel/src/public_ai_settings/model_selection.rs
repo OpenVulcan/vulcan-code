@@ -170,9 +170,15 @@ pub(crate) async fn service_select_public_ai_model(
     // transaction serializes validation, durable preferences, pending intent, and publication.
     // transaction 串行化校验、持久偏好、待生效意图与发布。
     let transaction = begin_public_ai_configuration_transaction().await;
-    // current_configuration is the immutable validation baseline before persistent mutation.
-    // current_configuration 是持久化修改前使用的不可变校验基线。
-    let (runtime, current_configuration) = public_ai_runtime_and_configuration(&state)?;
+    // Resolve the service runtime before waiting without holding the bridge mutex.
+    // 先取得服务运行时，等待目录期间不持有服务状态锁。
+    let runtime = crate::service_state_access::public_ai_runtime_from_state(&state)?;
+    // Queue behind account refreshes before validating the route or touching durable preferences.
+    // 在校验路由或修改持久偏好前排队等待账号刷新，整个切换沿用同一目录事务。
+    let catalog_transaction = runtime.begin_catalog_activation_transaction().await;
+    // Validation and rollback now use the configuration visible after the preceding refresh.
+    // 校验与回滚使用前序刷新完成后可见的配置。
+    let current_configuration = runtime.configuration_snapshot()?;
     // selected_connection is the exact credential row requested by the composer account selector.
     // selected_connection 是输入区账号选择器请求的精确凭据行。
     let selected_connection = current_configuration
@@ -375,7 +381,7 @@ pub(crate) async fn service_select_public_ai_model(
     });
     let (_configuration, snapshot) =
         mutate_public_ai_configuration_and_publish_using_in_transaction(
-            &state,
+            Some(&catalog_transaction),
             runtime.as_ref(),
             &current_configuration,
             "Failed to select the public AI model",
@@ -467,6 +473,7 @@ pub(crate) async fn service_select_public_ai_model(
                 .map(|_| ())
             },
         )?;
+    drop(catalog_transaction);
     drop(transaction);
     if release_window_selection && let Some(session_id) = conversation_id {
         state

@@ -1047,11 +1047,7 @@ impl PublicAiRuntime {
         transaction: &ProviderCatalogActivationTransaction,
         isolate_connection_failures: bool,
     ) -> Result<ProviderRuntimeActivationSnapshot, String> {
-        if !Arc::ptr_eq(&self.catalog_refresh_flight, &transaction.owner) {
-            return Err(String::from(
-                "The provider catalog activation transaction belongs to another runtime.",
-            ));
-        }
+        self.validate_catalog_transaction(transaction)?;
         // beforeImage captures every mutable runtime catalog before discovery starts.
         // beforeImage 在发现开始前捕获每个可变运行时目录。
         let before_image = self.capture_activation_snapshot()?;
@@ -1192,6 +1188,40 @@ impl PublicAiRuntime {
                 "Provider manifest catalog activation is in progress; retry the catalog update after activation completes.",
             )
         })?;
+        self.apply_published_catalog_overlays(configuration)
+    }
+
+    /// Applies `configuration` under the caller's catalog transaction, returning any validation error.
+    /// 在调用方的目录事务内应用 `configuration`，返回校验错误。
+    pub fn replace_configuration_in_catalog_transaction(
+        &self,
+        configuration: &PersistedAiConfiguration,
+        transaction: &ProviderCatalogActivationTransaction,
+    ) -> Result<(), String> {
+        self.validate_catalog_transaction(transaction)?;
+        self.apply_published_catalog_overlays(configuration)
+    }
+
+    /// Verifies that `transaction` holds this runtime's catalog lock before publishing any changes.
+    /// 在发布任何变更前确认 `transaction` 持有本运行时的目录锁。
+    fn validate_catalog_transaction(
+        &self,
+        transaction: &ProviderCatalogActivationTransaction,
+    ) -> Result<(), String> {
+        if !Arc::ptr_eq(&self.catalog_refresh_flight, &transaction.owner) {
+            return Err(String::from(
+                "The provider catalog activation transaction belongs to another runtime.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Rebuilds the active catalog for `configuration` while the caller owns the refresh lock.
+    /// 在调用方持有刷新锁期间为 `configuration` 重建生效目录，失败时返回原始错误。
+    fn apply_published_catalog_overlays(
+        &self,
+        configuration: &PersistedAiConfiguration,
+    ) -> Result<(), String> {
         // published_manifests is the only system authority ordinary configuration activation may
         // observe; bundled_manifests can already contain a signed candidate staged for a later batch.
         // published_manifests 是普通配置激活唯一可观察的系统权威；bundled_manifests 可能已包含

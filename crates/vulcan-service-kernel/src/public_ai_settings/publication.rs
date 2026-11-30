@@ -2,18 +2,21 @@
 //! 公共 AI 配置原子发布与精确激活补偿。
 
 use std::collections::BTreeSet;
-use vulcan_provider_adapters::{PersistedAiConfiguration, PublicAiRuntime};
+use vulcan_provider_adapters::{
+    PersistedAiConfiguration, ProviderCatalogActivationTransaction, PublicAiRuntime,
+};
 use vulcan_service_api::{
     ContextCompactionWindowNodeSummary, ServiceEventEmitter, WorkbenchSnapshot,
 };
+
+use crate::service_state_access::mutate_public_ai_configuration_with_runtime;
 
 use super::{
     plan_reconciled_session_model_selections, public_ai_session_media_understanding_bridge_kinds,
 };
 use crate::{
-    SharedServiceBridgeState, emit_workbench_event, mutate_public_ai_configuration_in_transaction,
-    public_ai_provider_rows_for_selection, public_ai_workbench_selection,
-    public_ai_workbench_selection_after_route_revocation,
+    SharedServiceBridgeState, emit_workbench_event, public_ai_provider_rows_for_selection,
+    public_ai_workbench_selection, public_ai_workbench_selection_after_route_revocation,
 };
 
 /// Combines two independent rollback results without hiding either failure.
@@ -76,10 +79,10 @@ pub(super) fn compensated_operation_error(
 ///
 /// # Parameters
 /// 参数
-/// `state` resolves persistence, `runtime` owns the current activation, `before_configuration`
+/// `catalog_transaction` retains any existing catalog lock, `runtime` owns the activation, `before_configuration`
 /// and `before_runtime` are the exact paired before-images, and `restore_error_context` labels
 /// a failed durable compensation.
-/// `state` 解析持久化，`runtime` 持有当前激活；`before_configuration` 与 `before_runtime`
+/// `catalog_transaction` 沿用已有的目录锁，`runtime` 持有当前激活；`before_configuration` 与 `before_runtime`
 /// 是精确配对的前镜像；`restore_error_context` 标记持久补偿失败。
 ///
 /// # Returns
@@ -88,7 +91,7 @@ pub(super) fn compensated_operation_error(
 /// their exact before-image; otherwise one deterministic uncertainty diagnostic.
 /// 仅当持久配置与全部运行时目录字段均返回精确前镜像时成功；否则返回确定性不确定状态诊断。
 pub(super) fn restore_public_ai_configuration_activation_in_transaction(
-    state: &SharedServiceBridgeState,
+    catalog_transaction: Option<&ProviderCatalogActivationTransaction>,
     runtime: &PublicAiRuntime,
     before_configuration: &PersistedAiConfiguration,
     before_runtime: &vulcan_provider_adapters::ProviderRuntimeActivationSnapshot,
@@ -98,8 +101,9 @@ pub(super) fn restore_public_ai_configuration_activation_in_transaction(
     // exact durable before-image before the runtime maps are restored exactly.
     // configurationRestore 在精确恢复运行时映射前，把独立自定义清单与中央文档恢复到
     // 精确持久前镜像。
-    let configuration_restore = mutate_public_ai_configuration_in_transaction(
-        state,
+    let configuration_restore = mutate_public_ai_configuration_with_runtime(
+        runtime,
+        catalog_transaction,
         restore_error_context,
         |configuration| {
             *configuration = before_configuration.clone();
@@ -186,7 +190,7 @@ where
     PrepareOutput: FnOnce(&PersistedAiConfiguration) -> Result<Output, String>,
 {
     mutate_public_ai_configuration_and_publish_using_in_transaction(
-        state,
+        None,
         runtime,
         before_configuration,
         save_error_context,
@@ -229,7 +233,7 @@ where
     PrepareOutput: FnOnce(&PersistedAiConfiguration) -> Result<Output, String>,
 {
     mutate_public_ai_configuration_and_publish_using_in_transaction(
-        state,
+        None,
         runtime,
         before_configuration,
         save_error_context,
@@ -296,7 +300,7 @@ where
     ) -> Result<BTreeSet<crate::SessionId>, String>,
 {
     mutate_public_ai_configuration_and_publish_using_in_transaction(
-        state,
+        None,
         runtime,
         before_configuration,
         save_error_context,
@@ -322,10 +326,11 @@ where
 ///
 /// # Parameters
 /// 参数
-/// `state`, `runtime`, and `before_configuration` identify the exact before-image;
+/// `catalog_transaction` optionally guards `runtime` from validation through publication or rollback;
+/// `before_configuration` identifies the durable before-image;
 /// `save_error_context` labels persistence; `mutate` builds the candidate; `prepare_output`
 /// completes the response; `publish` atomically commits the browser/session projection.
-/// `state`、`runtime` 与 `before_configuration` 标识精确前镜像；`save_error_context` 标记持久化；
+/// `catalog_transaction` 可保护 `runtime` 从校验到发布或回滚，`before_configuration` 为持久前镜像；`save_error_context` 标记持久化；
 /// `mutate` 构建候选；`prepare_output` 完成响应；`publish` 原子提交浏览器与会话投影。
 ///
 /// # Returns
@@ -338,7 +343,7 @@ pub(super) fn mutate_public_ai_configuration_and_publish_using_in_transaction<
     Publish,
     Output,
 >(
-    state: &SharedServiceBridgeState,
+    catalog_transaction: Option<&ProviderCatalogActivationTransaction>,
     runtime: &PublicAiRuntime,
     before_configuration: &PersistedAiConfiguration,
     save_error_context: &str,
@@ -356,8 +361,12 @@ where
     let runtime_before_image = runtime.capture_activation_snapshot()?;
     // configuration crosses the durable/runtime activation boundary before any browser state.
     // configuration 在任何浏览器状态前越过持久/运行时激活边界。
-    let configuration =
-        mutate_public_ai_configuration_in_transaction(state, save_error_context, mutate)?;
+    let configuration = mutate_public_ai_configuration_with_runtime(
+        runtime,
+        catalog_transaction,
+        save_error_context,
+        mutate,
+    )?;
     // publicationResult prepares the complete RPC result before the atomic Workbench swap.
     // publicationResult 在原子工作台交换前准备完整 RPC 结果。
     let publication_result =
@@ -368,7 +377,7 @@ where
             // restoration owns every configuration/runtime field changed after the before-image.
             // restoration 持有前镜像后发生变更的全部配置/运行时字段。
             let restoration = restore_public_ai_configuration_activation_in_transaction(
-                state,
+                catalog_transaction,
                 runtime,
                 before_configuration,
                 &runtime_before_image,

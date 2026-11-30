@@ -1379,7 +1379,7 @@ pub(crate) async fn service_remove_public_ai_custom_provider(
             let restore =
                 restore_provider_credential_secrets(secret_store.as_ref(), &deleted_secrets).await;
             let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,
@@ -1427,7 +1427,7 @@ pub(crate) async fn service_remove_public_ai_custom_provider(
             let secret_restore =
                 restore_provider_credential_secrets(secret_store.as_ref(), &deleted_secrets).await;
             let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                &state,
+                None,
                 runtime.as_ref(),
                 &current_configuration,
                 &runtime_before_image,

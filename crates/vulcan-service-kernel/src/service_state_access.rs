@@ -827,6 +827,8 @@ fn persist_public_ai_configuration_with_custom_manifests(
 ///
 /// # Parameters
 /// 参数
+/// `catalog_transaction` supplies the catalog lock for callers that already own it.
+/// 已持有目录锁的调用者通过 `catalog_transaction` 传入。
 /// `runtime` owns the currently visible snapshot, `configuration` is the candidate, `persist`
 /// durably commits it, and `hydrate` reloads the canonical persisted snapshot before installation.
 /// `runtime` 持有当前可见快照，`configuration` 是候选配置，`persist` 负责持久化，`hydrate`
@@ -839,6 +841,7 @@ fn persist_public_ai_configuration_with_custom_manifests(
 /// 返回已持久化并安装的权威快照；新快照成功安装前先前运行时快照保持可见。
 fn persist_then_install_public_ai_configuration<Persist, Hydrate>(
     runtime: &vulcan_provider_adapters::PublicAiRuntime,
+    catalog_transaction: Option<&vulcan_provider_adapters::ProviderCatalogActivationTransaction>,
     configuration: vulcan_provider_adapters::PersistedAiConfiguration,
     mut persist: Persist,
     mut hydrate: Hydrate,
@@ -869,7 +872,14 @@ where
             }
         }
     }?;
-    match runtime.replace_configuration(hydrated_configuration.clone()) {
+    // Model selection already owns the catalog through publication and compensation.
+    // 模型切换已持有目录事务，并将持续持有到发布或补偿完成。
+    let installation = match catalog_transaction {
+        Some(transaction) => runtime
+            .replace_configuration_in_catalog_transaction(&hydrated_configuration, transaction),
+        None => runtime.replace_configuration(hydrated_configuration.clone()),
+    };
+    match installation {
         Ok(()) => Ok(hydrated_configuration),
         Err(primary) => {
             // persistenceCompensation prevents a successfully written candidate from surviving
@@ -922,20 +932,44 @@ pub(crate) fn mutate_public_ai_configuration_in_transaction<Mutation>(
 where
     Mutation: FnOnce(&mut vulcan_provider_adapters::PersistedAiConfiguration) -> Result<(), String>,
 {
-    let runtime = {
-        let guard = state
-            .lock()
-            .map_err(|error| format!("Failed to lock service state: {error}"))?;
-        std::sync::Arc::clone(
-            &guard
-                .agent_runtime
-                .as_ref()
-                .ok_or_else(|| {
-                    String::from("Service is still starting; public AI runtime is not ready.")
-                })?
-                .public_ai_runtime,
-        )
-    };
+    let runtime = public_ai_runtime_from_state(state)?;
+    mutate_public_ai_configuration_with_runtime(&runtime, None, save_error_context, mutate)
+}
+
+/// Returns the live provider runtime for `state` without taking a configuration snapshot.
+/// 从 `state` 返回当前供应商运行时，不提前采集配置快照。
+pub(crate) fn public_ai_runtime_from_state(
+    state: &SharedServiceBridgeState,
+) -> Result<std::sync::Arc<vulcan_provider_adapters::PublicAiRuntime>, String> {
+    // Hold the bridge lock only while cloning the runtime handle.
+    // 仅在复制运行时句柄期间持有服务状态锁。
+    let guard = state
+        .lock()
+        .map_err(|error| format!("Failed to lock service state: {error}"))?;
+    // Startup may not have installed the agent runtime yet.
+    // 启动过程中可能尚未安装智能体运行时。
+    let agent_runtime = guard
+        .agent_runtime
+        .as_ref()
+        .ok_or_else(|| String::from("Service is still starting; AI runtime is not ready."))?;
+    Ok(std::sync::Arc::clone(&agent_runtime.public_ai_runtime))
+}
+
+/// Persists, reloads and installs the result of `mutate` on `runtime`, labeling failures with `save_error_context`.
+/// 在 `runtime` 上持久化、重载并安装 `mutate` 的结果，以 `save_error_context` 标记错误。
+/// An existing `catalog_transaction` covers installation without reentering the runtime mutex.
+/// 已有的 `catalog_transaction` 覆盖安装阶段，避免重复获取运行时互斥锁。
+pub(crate) fn mutate_public_ai_configuration_with_runtime<Mutation>(
+    runtime: &vulcan_provider_adapters::PublicAiRuntime,
+    catalog_transaction: Option<&vulcan_provider_adapters::ProviderCatalogActivationTransaction>,
+    save_error_context: &str,
+    mutate: Mutation,
+) -> Result<vulcan_provider_adapters::PersistedAiConfiguration, String>
+where
+    Mutation: FnOnce(&mut vulcan_provider_adapters::PersistedAiConfiguration) -> Result<(), String>,
+{
+    // Start from the currently published configuration under the caller's configuration transaction.
+    // 在调用方配置事务内，从当前已发布的配置开始。
     let mut configuration = runtime.configuration_snapshot()?;
     mutate(&mut configuration)?;
     // app_data_root is the exact persistence root selected for this transaction.
@@ -945,7 +979,8 @@ where
     // central_path 是持有自定义 Manifest 的中央文档路径。
     let central_path = app_data_root.join("ai-connections.toml");
     persist_then_install_public_ai_configuration(
-        runtime.as_ref(),
+        runtime,
+        catalog_transaction,
         configuration,
         |configuration| {
             persist_public_ai_configuration_with_custom_manifests(configuration, save_error_context)
@@ -985,6 +1020,7 @@ mod tests {
 
         let error = persist_then_install_public_ai_configuration(
             &runtime,
+            None,
             candidate,
             |_configuration| Err(String::from("injected durable write failure")),
             || panic!("hydration must not run after a failed durable write"),
@@ -1020,6 +1056,7 @@ mod tests {
 
         let installed = persist_then_install_public_ai_configuration(
             &runtime,
+            None,
             candidate,
             |_configuration| Ok(()),
             || Ok(hydrated.clone()),

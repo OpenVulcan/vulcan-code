@@ -472,7 +472,7 @@ pub(crate) async fn service_commit_public_ai_oauth_connection(
                 )
                 .await;
                 let restore_result = restore_public_ai_configuration_activation_in_transaction(
-                    &state,
+                    None,
                     runtime.as_ref(),
                     &current_configuration,
                     &runtime_before_image,
@@ -508,7 +508,7 @@ pub(crate) async fn service_commit_public_ai_oauth_connection(
                 )
                 .await;
                 let activation_restore = restore_public_ai_configuration_activation_in_transaction(
-                    &state,
+                    None,
                     runtime.as_ref(),
                     &current_configuration,
                     &runtime_before_image,

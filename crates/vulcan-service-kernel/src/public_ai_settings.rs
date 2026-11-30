@@ -317,14 +317,7 @@ pub(super) async fn service_public_ai_settings_snapshot(
 pub(crate) fn public_ai_runtime_and_configuration(
     state: &SharedServiceBridgeState,
 ) -> Result<(Arc<PublicAiRuntime>, PersistedAiConfiguration), String> {
-    let guard = state
-        .lock()
-        .map_err(|error| format!("Failed to lock service state: {error}"))?;
-    let agent_runtime = guard
-        .agent_runtime
-        .as_ref()
-        .ok_or_else(|| String::from("Service is still starting; AI runtime is not ready."))?;
-    let runtime = Arc::clone(&agent_runtime.public_ai_runtime);
+    let runtime = crate::service_state_access::public_ai_runtime_from_state(state)?;
     let configuration = runtime.configuration_snapshot()?;
     Ok((runtime, configuration))
 }

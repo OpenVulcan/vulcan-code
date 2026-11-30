@@ -96,10 +96,51 @@ async fn rpc(
         .unwrap()
 }
 
-/// Creates a catalog with one video-enabled model and one text-only model, with no network inference.
-/// 创建含视频模型与纯文本模型的目录，无网络推理。
-fn drop_test_runtime() -> Arc<PublicAiRuntime> {
-    let runtime = PublicAiRuntime::first_batch(Arc::new(DropTestSecrets)).unwrap();
+/// Polls the model-selection `rpc` while `runtime` is querying quota via `proxy`, then returns its result.
+/// 在 `runtime` 通过 `proxy` 查询额度时轮询模型切换 `rpc`，待查询结束后返回切换结果。
+async fn switch_during_quota_refresh<T>(
+    runtime: &PublicAiRuntime,
+    proxy: &tokio::net::TcpListener,
+    rpc: impl std::future::Future<Output = T>,
+) -> T {
+    use tokio::io::AsyncWriteExt;
+    // Use the published account configuration to start the same query as the background refresher.
+    // 使用当前生效的账号配置，发起与后台刷新相同的查询。
+    let configuration = runtime.configuration_snapshot().unwrap();
+    // Accepting the HTTP connection proves that the refresh owns the lock before selection starts.
+    // 接收到 HTTP 连接证明额度刷新已持有目录锁，此时才开始切换模型。
+    let mut quota = std::pin::pin!(runtime.query_connection_usage(&configuration, "drop-deepseek"));
+    let (mut upstream, _) = tokio::select! {
+        connection = proxy.accept() => connection.unwrap(),
+        result = &mut quota => panic!("quota lookup ended before reaching the local proxy: {result:?}"),
+    };
+    // Resume this exact request after observing contention, without timers or client retries.
+    // 观察到锁竞争后继续同一请求，无需定时器或客户端重试。
+    let mut selection = std::pin::pin!(rpc);
+    assert!(futures_util::poll!(&mut selection).is_pending());
+    upstream
+        .write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    upstream.shutdown().await.unwrap();
+    // A failed upstream refresh still publishes its availability before releasing the catalog.
+    // 上游查询失败也会发布额度可用性，再释放目录锁。
+    let observation = quota.await.unwrap();
+    assert_eq!(
+        observation.availability,
+        vulcan_ai_contract::AccountUsageAvailability::TemporarilyUnavailable
+    );
+    selection.await
+}
+
+/// Creates the two-model fixture runtime using `http` for loopback metadata requests.
+/// 创建两个模型的夹具运行时，使用 `http` 发送回环元数据请求。
+fn drop_test_runtime(http: reqwest::Client) -> Arc<PublicAiRuntime> {
+    let runtime =
+        PublicAiRuntime::first_batch_with_http_client_for_testing(Arc::new(DropTestSecrets), http)
+            .unwrap();
     let mut config = PersistedAiConfiguration::default();
     for (provider, model) in [
         ("stepfun", "step-3.7-flash"),
@@ -150,11 +191,26 @@ async fn verify_dropped_composer_http() {
     std::fs::create_dir(&config_root).unwrap();
     let state = create_service_bridge_state(test_service_shell_host());
     let session_id = SessionId::new_v4();
+    // The loopback proxy controls completion of the real DeepSeek quota request without contacting a provider.
+    // 回环代理控制真实 DeepSeek 额度查询的完成时机，测试仅访问本机。
+    let quota_proxy = Arc::new(tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap());
+    // Both test accounts use synthetic credentials and an explicit local proxy.
+    // 两个测试账号使用合成凭据和显式指定的本地代理。
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .proxy(
+            reqwest::Proxy::all(format!("http://{}", quota_proxy.local_addr().unwrap())).unwrap(),
+        )
+        .build()
+        .unwrap();
+    // Share this exact runtime with the fixture service and its concurrent quota query.
+    // 夹具服务与并发额度查询共享同一运行时。
+    let runtime = drop_test_runtime(http);
     let registry = {
         let mut bridge = state.lock().unwrap();
         bridge.controller_runtime = Some(fixture.controller.clone());
         let mut agent = crate::tests::test_support::test_agent_runtime_bridge();
-        agent.public_ai_runtime = drop_test_runtime();
+        agent.public_ai_runtime = runtime.clone();
         bridge.agent_runtime = Some(agent);
         bridge.session_runtime_registry.clone()
     };
@@ -180,15 +236,29 @@ async fn verify_dropped_composer_http() {
         rpc_dispatcher: Arc::new({
             let state = state.clone();
             move |method, params| {
+                // Poll model selection while the catalog is occupied, then release it without a timer.
+                // 目录被占用时轮询模型切换，然后释放目录，无需依赖定时器。
+                let switching = method == "service_select_public_ai_model";
+                let runtime = runtime.clone();
+                // The listener accepts the account query issued for this switch.
+                // 监听器接收本次切换期间发起的账号查询。
+                let quota_proxy = quota_proxy.clone();
+                let rpc = crate::rpc_dispatch::dispatch_service_rpc(
+                    ServiceEventEmitter::new(Vec::new()),
+                    state.clone(),
+                    method,
+                    params,
+                );
                 Box::pin(
                     crate::tests::public_ai_persistence_scope::PUBLIC_AI_CONFIGURATION_ROOT.scope(
                         config_root.clone(),
-                        crate::rpc_dispatch::dispatch_service_rpc(
-                            ServiceEventEmitter::new(Vec::new()),
-                            state.clone(),
-                            method,
-                            params,
-                        ),
+                        async move {
+                            if switching {
+                                return switch_during_quota_refresh(&runtime, &quota_proxy, rpc)
+                                    .await;
+                            }
+                            rpc.await
+                        },
                     ),
                 )
             }
@@ -208,6 +278,30 @@ async fn verify_dropped_composer_http() {
         let url = format!("http://{address}/rpc");
         let slot = format!("conversation:{session_id}");
         let call = |method, params| rpc(&composer, &url, &token, method, params);
+        // An unsent new conversation also has to wait before changing the default model.
+        // 未发送的新会话同样必须等待目录可用才可更改默认模型。
+        let draft_model = call(
+            "service_select_public_ai_model",
+            json!({ "request": { "providerId": "deepseek", "modelId": "deepseek-v4-pro",
+                "connectionId": "drop-deepseek", "conversationId": null } }),
+        )
+        .await;
+        assert!(draft_model.ok, "{:?}", draft_model.error);
+        // The draft selection must be published as the active default before its RPC completes.
+        // 草稿选模 RPC 完成前，所选模型必须已发布为默认模型。
+        let active: vulcan_provider_adapters::ActiveAiModelSelection =
+            serde_json::from_value(draft_model.result.unwrap()["active"].clone()).unwrap();
+        assert_eq!(active.model_id, "deepseek-v4-pro");
+        assert_eq!(active.connection_id, "drop-deepseek");
+        // Save text through the independent draft RPC before switching the session's model.
+        // 在切换会话模型前，通过独立的草稿 RPC 保存文字。
+        let draft_text = "kept across model switch";
+        let draft = call(
+            "service_set_session_draft_v1",
+            json!({"sessionId":session_id, "text":draft_text, "attachments":[]}),
+        )
+        .await;
+        assert!(draft.ok, "{:?}", draft.error);
         let selected = rpc(
             &selector,
             &url,
@@ -218,6 +312,11 @@ async fn verify_dropped_composer_http() {
         )
         .await;
         assert!(selected.ok, "{:?}", selected.error);
+        // Reading the stored text rules out an apparent recovery that cleared the draft.
+        // 读取已保存文字，确保恢复切换时不会清空草稿。
+        let restored_draft =
+            call("service_session_draft_v1", json!({"sessionId":session_id})).await;
+        assert_eq!(restored_draft.result.unwrap()["text"], draft_text);
         let request = |attachments: Value, files: Value, for_submission| {
             json!({
                 "request": { "projectId": RECOVERY_PROJECT_ID, "conversationId": session_id, "draftSlotKey": slot,

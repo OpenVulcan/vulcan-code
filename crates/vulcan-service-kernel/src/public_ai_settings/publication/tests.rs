@@ -112,3 +112,52 @@ fn changed_node_values_invalidate_locked_session_budgets_only() {
         invalidated_session_ids
     );
 }
+
+/// A rejected publication must restore disk and memory using the same catalog transaction as its write.
+/// 发布被拒时必须在写入使用的同一目录事务内恢复磁盘和内存。
+#[tokio::test]
+async fn failed_publication_restores_configuration_under_held_catalog_transaction() {
+    // Isolate real persistence so the post-failure read observes exactly what the next boot would load.
+    // 隔离真实持久化目录，使失败后的读取内容与下次启动一致。
+    let root = tempfile::tempdir().unwrap();
+    // Use an offline runtime so no provider query can alter the result.
+    // 使用离线运行时，避免供应商查询影响结果。
+    let runtime = PublicAiRuntime::unavailable().unwrap();
+    // Hold the same guard through installation, the injected failure, and compensation.
+    // 安装、注入失败及补偿全过程持有同一个锁。
+    let catalog = runtime.begin_catalog_activation_transaction().await;
+    // This baseline must match both persisted and active state after compensation.
+    // 补偿完成后，持久状态和运行状态均须与该基线相同。
+    let before = runtime.configuration_snapshot().unwrap();
+    crate::tests::public_ai_persistence_scope::PUBLIC_AI_CONFIGURATION_ROOT
+        .scope(root.path().to_owned(), async {
+            // Make the temporary configuration distinguishable and inject failure only after activation.
+            // 使临时配置与初值可区分，并仅在激活后注入发布失败。
+            let result = mutate_public_ai_configuration_and_publish_using_in_transaction(
+                Some(&catalog),
+                &runtime,
+                &before,
+                "test configuration",
+                |configuration| {
+                    configuration.usage_refresh_interval_seconds += 1;
+                    Ok(())
+                },
+                |_| Ok(()),
+                |candidate| {
+                    assert_eq!(candidate, &runtime.configuration_snapshot()?);
+                    assert_ne!(candidate, &before);
+                    Err(String::from("fixture publication failure"))
+                },
+            );
+            assert!(result.is_err());
+        })
+        .await;
+    assert_eq!(runtime.configuration_snapshot().unwrap(), before);
+    // Read the canonical file independently of the runtime rollback.
+    // 独立读取权威文件，验证磁盘回滚。
+    let persisted = vulcan_provider_config::config::load_public_ai_connections_file_at_path(
+        &root.path().join("ai-connections.toml"),
+    )
+    .unwrap();
+    assert_eq!(persisted.configuration, before);
+}

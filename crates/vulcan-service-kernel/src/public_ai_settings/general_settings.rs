@@ -301,7 +301,7 @@ pub(crate) async fn service_save_public_ai_context_compaction_window_nodes(
     let nodes_changed = nodes != current_configuration.context_compaction_window_nodes;
     let (_configuration, snapshot) =
         mutate_public_ai_configuration_and_publish_using_in_transaction(
-            &state,
+            None,
             runtime.as_ref(),
             &current_configuration,
             "Failed to save the context compaction window nodes",
@@ -439,7 +439,7 @@ pub(crate) async fn service_ack_public_ai_model_takeover_notices(
     let transaction = begin_public_ai_configuration_transaction().await;
     let (runtime, current_configuration) = public_ai_runtime_and_configuration(&state)?;
     mutate_public_ai_configuration_and_publish_using_in_transaction(
-        &state,
+        None,
         runtime.as_ref(),
         &current_configuration,
         "Failed to acknowledge the system model takeover notices",
