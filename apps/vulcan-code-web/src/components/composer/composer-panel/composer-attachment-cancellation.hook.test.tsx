@@ -429,6 +429,24 @@ describe("composer cancellation with real React effects", () => {
     expect(vi.mocked(reconcileComposerAttachmentDraftLease).mock.calls.every((call) => call[3].length > 0)).toBe(true);
   });
 
+  // The loading view may unmount the composer between removal and the acknowledgement of its draft write.
+  // 删除图片后等待写入确认时，加载界面可能会卸载输入框。
+  it("never releases the replacement draft after the same session remounts", async () => {
+    await mount();
+    // Hold the old empty lease before dispatch while a new view stages another screenshot.
+    // 暂停尚未派发的旧空租约，此时新界面加入另一张截图。
+    const write = deferred<void>();
+    flushDraft.mockReturnValueOnce(write.promise);
+    vi.mocked(reconcileComposerAttachmentDraftLease).mockClear();
+    let removal!: Promise<void>;
+    await act(async () => { removal = remove(0); });
+    initial = [asset("new-shot")];
+    await act(async () => { root.render(<Harness key="remount" />); });
+    await act(async () => { write.resolve(); await removal; });
+    expect(vi.mocked(reconcileComposerAttachmentDraftLease).mock.calls.map(call => call[3])).toEqual([initial]);
+    expect(controller.preparations["new-shot"]?.phase).toBe("uploading");
+  });
+
   // An addition during release must not reacquire the source just removed by Core.
   // 释放期间新增附件不得重新申请 Core 刚移除的来源。
   it("keeps newly added items without reacquiring a removed source after an acknowledgement", async () => {

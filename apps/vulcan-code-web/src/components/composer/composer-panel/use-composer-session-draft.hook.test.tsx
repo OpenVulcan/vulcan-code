@@ -154,6 +154,51 @@ beforeEach(() => {
 });
 
 describe("composer send preflight ownership", () => {
+  // A paste awaiting an old draft must never enter the next session's asset registry.
+  // 等待旧草稿的粘贴操作绝不能写入下一会话的资源目录。
+  it("discards a paste waiting for a draft that the user has already left", async () => {
+    // Resolve the previous read only after the replacement conversation is visible.
+    // 新会话可见后才完成上一会话的读取。
+    const reading = deferred<SessionDraftV1>();
+    const image = { assetId: "late", fileName: "late.png", kind: "image", mimeType: "image/png", localPath: "/late.png" };
+    const upload = vi.fn(async () => image);
+    draftRpc.read.mockReturnValueOnce(reading.promise);
+    await act(async () => root.render(<ScreenshotDraft sessionId="paste-before-switch" />));
+    let staging!: Promise<ComposerAttachmentSummary[]>;
+    await act(async () => { staging = controller.stageApprovedComposerFiles([new File(["x"], image.fileName)], upload); });
+    await act(async () => root.render(<ScreenshotDraft sessionId="paste-after-switch" />));
+    await act(async () => { reading.resolve({ sessionId: "paste-before-switch", text: "", attachments: [] }); await staging; });
+    expect(upload).not.toHaveBeenCalled();
+    expect(controller.attachments).toEqual([]);
+    expect(reconcileComposerAttachmentDraftLease).not.toHaveBeenCalled();
+  });
+
+  // Removing a newly pasted image during a slow reopen must preserve the existing draft and its assets.
+  // 缓慢重开期间删除新粘贴的图片，必须保留原有草稿及其资源。
+  it("preserves the durable screenshot and text when pasting while the draft read is pending", async () => {
+    // Hold the authoritative draft until the paste has reached the normal staging path.
+    // 暂缓权威草稿读取，直到粘贴已进入正常暂存路径。
+    const reading = deferred<SessionDraftV1>();
+    const sessionId = "reading-screenshots";
+    const original: ComposerAttachmentSummary = { assetId: "old", fileName: "old.png", kind: "image", mimeType: "image/png", localPath: "/old.png" };
+    const pasted = { ...original, assetId: "new", fileName: "new.png", localPath: "/new.png" };
+    draftRpc.read.mockReturnValueOnce(reading.promise);
+    draftRpc.write.mockImplementation(async (sessionId: string, text: string, attachments: ComposerAttachmentSummary[]) => ({ sessionId, text, attachments }));
+    vi.mocked(reconcileComposerAttachmentDraftLease).mockResolvedValue(true);
+    await act(async () => root.render(<ScreenshotDraft sessionId={sessionId} />));
+    let staging!: Promise<ComposerAttachmentSummary[]>;
+    await act(async () => { staging = controller.stageApprovedComposerFiles([new File(["x"], pasted.fileName)], async () => pasted); });
+    await act(async () => removeImage(0));
+    expect(draftRpc.write).not.toHaveBeenCalled();
+    expect(reconcileComposerAttachmentDraftLease).not.toHaveBeenCalled();
+    await act(async () => { reading.resolve({ sessionId, text: "saved prompt", attachments: [original] }); await staging; });
+    expect(controller.attachments.map(image => image.assetId)).toEqual(["old", "new"]);
+    expect(draftRpc.write).toHaveBeenLastCalledWith(sessionId, "saved prompt", [original, pasted]);
+    await act(async () => removeImage(controller.attachments.findIndex(image => image.assetId === pasted.assetId)));
+    expect(draftRpc.write).toHaveBeenLastCalledWith(sessionId, "saved prompt", [original]);
+    expect(reconcileComposerAttachmentDraftLease).toHaveBeenLastCalledWith("project-images", sessionId, controller.draftSlotKey, [original]);
+  });
+
   // Switching to another owner must never publish the previous owner's screenshots under the new lease.
   // 切换会话时绝不可将旧会话的截图写入新会话的租约。
   it("projects only the selected owner's attachments throughout a session switch", async () => {

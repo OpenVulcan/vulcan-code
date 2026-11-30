@@ -51,7 +51,7 @@ interface ExpectedComposerDraftStateV1 {
 /** UseComposerSessionDraftOptions contains attachment staging dependencies for one draft owner.
  * UseComposerSessionDraftOptions 包含单个草稿 owner 的附件暂存依赖。
  */
-export interface UseComposerSessionDraftOptions extends Omit<UseComposerAttachmentsArgs, "initialAttachments"> {}
+export interface UseComposerSessionDraftOptions extends Omit<UseComposerAttachmentsArgs, "initialAttachments" | "getPendingDraftRead"> {}
 
 /** ComposerDraftSubmissionSnapshot captures the exact owner and content consumed by one send attempt.
  * ComposerDraftSubmissionSnapshot 捕获一次发送尝试消费的精确 owner 与内容。
@@ -283,13 +283,23 @@ export function useComposerSessionDraft(
   const ownerInitializedRef = React.useRef(false);
   const hydrationGenerationRef = React.useRef(0);
   const hydratingOwnerKeyRef = React.useRef<string | null>(null);
+  // Marks the render that includes the restored draft, even when React batches another edit into it.
+  // 标记已包含恢复草稿的渲染，即使 React 在同一次渲染中合并了新的编辑。
+  const [renderedHydration, setRenderedHydration] = React.useState(0);
   const ownerApplyBlockRef = React.useRef<ExpectedComposerDraftStateV1 | null>(null);
   const suppressedUiStateRef = React.useRef<ExpectedComposerDraftStateV1 | null>(null);
   const queuedDraftReplacementGenerationRef = React.useRef(0);
   const inputRef = React.useRef(initialDraft.input);
   const attachmentsRef = React.useRef<ComposerAttachmentSummary[]>(initialDraft.attachments);
   const [draftInput, setDraftInput] = React.useState(initialDraft.input);
+  // Staging waits on this exact owner's read, including its restoration of the attachment refs.
+  // 暂存等待此归属的读取及附件引用恢复完成。
+  const pendingDraftReadRef = React.useRef<Promise<boolean> | null>(null);
+  // Returns the current hydration barrier to both file-picker and approved drop operations.
+  // 向文件选择和已批准的拖放操作返回当前的草稿读取屏障。
+  const getPendingDraftRead = React.useCallback(() => pendingDraftReadRef.current, []);
   const attachmentState = useComposerAttachments({
+    getPendingDraftRead,
     initialAttachments: initialDraft.attachments,
     attachmentCapabilities: options.attachmentCapabilities,
     projectId: options.projectId,
@@ -379,6 +389,7 @@ export function useComposerSessionDraft(
     hydrationGenerationRef.current = generation;
 
     if (!nextOwner.sessionId) {
+      pendingDraftReadRef.current = null;
       hydratingOwnerKeyRef.current = null;
       const restoredDraft = readComposerSessionMemoryDraft(nextOwner.draftSlotKey);
       const expected: ExpectedComposerDraftStateV1 = {
@@ -387,6 +398,7 @@ export function useComposerSessionDraft(
         attachments: cloneAttachments(restoredDraft.attachments),
       };
       ownerApplyBlockRef.current = expected;
+      setRenderedHydration(generation);
       recordedDraft.current = expected;
       inputRef.current = expected.input;
       attachmentsRef.current = expected.attachments;
@@ -412,14 +424,14 @@ export function useComposerSessionDraft(
     // 重试同一 owner 的读取；保留草稿不可用期间输入的新内容。
     const hydrate = () => {
       if (hydrationGenerationRef.current !== generation || activeOwnerRef.current.sessionId !== nextOwner.sessionId) return;
-      void sessionDraftWriteCoordinatorV1.read(hydratedSessionId).then((restoredDraft) => {
+      pendingDraftReadRef.current = sessionDraftWriteCoordinatorV1.read(hydratedSessionId).then((restoredDraft) => {
         const currentOwner = activeOwnerRef.current;
         if (
           hydrationGenerationRef.current !== generation
           || currentOwner.draftSlotKey !== nextOwner.draftSlotKey
           || currentOwner.sessionId !== nextOwner.sessionId
         ) {
-          return;
+          return false;
         }
         const expected: ExpectedComposerDraftStateV1 = {
           draftSlotKey: nextOwner.draftSlotKey,
@@ -430,6 +442,7 @@ export function useComposerSessionDraft(
         };
         hydratingOwnerKeyRef.current = null;
         ownerApplyBlockRef.current = expected;
+        setRenderedHydration(generation);
         // Edits made during the read belong to this owner and have not yet reached the writer.
         // 读取期间的编辑属于当前会话，此时还没有进入写入队列。
         if (!draftStateMatches(expected, restoredDraft.text, restoredDraft.attachments)) {
@@ -440,6 +453,8 @@ export function useComposerSessionDraft(
         attachmentsRef.current = expected.attachments;
         setDraftInput(expected.input);
         setAttachments(expected.attachments);
+        pendingDraftReadRef.current = null;
+        return true;
       }).catch((reason: unknown) => {
         const currentOwner = activeOwnerRef.current;
         if (
@@ -452,6 +467,7 @@ export function useComposerSessionDraft(
             action: { label: t("composer.draft.retry"), onClick: hydrate },
           });
         }
+        return false;
       });
     };
     hydrate();
@@ -470,10 +486,11 @@ export function useComposerSessionDraft(
     }
     const ownerApplyBlock = ownerApplyBlockRef.current;
     if (ownerApplyBlock?.draftSlotKey === owner.draftSlotKey) {
-      if (draftStateMatches(ownerApplyBlock, draftInput, attachments)) {
-        ownerApplyBlockRef.current = null;
-      }
-      return;
+      // Ignore a render preceding hydration. A user edit batched with the restored state still needs a write.
+      // 跳过恢复前的渲染；与恢复状态合并渲染的用户编辑仍须写入。
+      if (renderedHydration !== hydrationGenerationRef.current) return;
+      ownerApplyBlockRef.current = null;
+      if (draftStateMatches(ownerApplyBlock, draftInput, attachments)) return;
     }
     const suppressedUiState = suppressedUiStateRef.current;
     if (suppressedUiState?.draftSlotKey === owner.draftSlotKey) {
@@ -488,7 +505,7 @@ export function useComposerSessionDraft(
     persistedAttachmentsRef.current = attachments;
     persistDraftOwner(owner, draftInput, attachments, typing);
     recordedDraft.current = { draftSlotKey: owner.draftSlotKey, input: draftInput, attachments };
-  }, [attachments, draftInput]);
+  }, [attachments, draftInput, renderedHydration]);
 
   React.useEffect(() => () => {
     if (ownerInitializedRef.current && ownerApplyBlockRef.current === null) {

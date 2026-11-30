@@ -18,6 +18,9 @@ import type {
 // UseComposerAttachmentsArgs describes the runtime dependencies needed by composer attachment staging.
 // UseComposerAttachmentsArgs 描述输入区附件暂存所需的运行时依赖。
 export interface UseComposerAttachmentsArgs {
+  // An existing session supplies its pending draft read so staging uses its actual occupied slots.
+  // 已有会话提供待完成的草稿读取，使暂存按实际已用附件槽位计算。
+  getPendingDraftRead?: () => Promise<boolean> | null;
   // initialAttachments seeds staged files when restoring an in-memory composer draft.
   // initialAttachments 在恢复内存输入区草稿时初始化已暂存文件。
   initialAttachments?: ComposerAttachmentSummary[];
@@ -162,6 +165,10 @@ export function useComposerAttachments(args: UseComposerAttachmentsArgs): UseCom
     stage?: (file: File) => Promise<ComposerAttachmentSummary>,
   ): Promise<ComposerAttachmentSummary[]> => {
     const stagingGeneration = stagingGenerationRef.current;
+    // A partial list could replace the entire Core lease before the saved attachments become visible.
+    // 已保存附件可见前，使用不完整的列表会覆盖 Core 的全部草稿租约。
+    const pendingRead = args.getPendingDraftRead?.();
+    if (pendingRead && (!await pendingRead || stagingGeneration !== stagingGenerationRef.current)) return [];
     const candidates = stage ? files : files.filter((file) => {
       const kind = inferComposerAttachmentKindFromFile(file);
       return Boolean(kind && (!preferredKind || kind === preferredKind) && enabledAttachmentKinds.has(kind));
@@ -244,6 +251,7 @@ export function useComposerAttachments(args: UseComposerAttachmentsArgs): UseCom
   }, [
     args.conversationId,
     args.onStageAttachmentBytes,
+    args.getPendingDraftRead,
     args.projectId,
     setAttachments,
     enabledAttachmentKinds,

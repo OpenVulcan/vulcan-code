@@ -193,6 +193,53 @@ export function queueComposerDraftLeaseAfterCancellation(
   });
 }
 
+// Keep mutation ordering for the lifetime of the owning draft operation, including across composer remounts.
+// 同一草稿的变更在操作期间始终保持顺序，包括输入框卸载再挂载时。
+const leaseQueues = new Map<string, Promise<void>>();
+// Each scope keeps only the newest requested replacement and its acknowledgement.
+// 每份草稿只保存最新请求的替换操作及其确认。
+const pendingLeases = new Map<string, { signature: string; completion: Promise<boolean> }>();
+
+/** Tracks completion for owner and forgets it only if no newer mutation took its place.
+ * 记录 owner 的完成信号，仅在没有后续操作接替时清除。 */
+function trackLease(owner: string, completion: Promise<unknown>): void {
+  // Later operations handle their own failures after this operation has settled.
+  // 后续操作等待本次操作结束，并分别处理自己的错误。
+  const settled = () => { if (leaseQueues.get(owner) === tail) leaseQueues.delete(owner); };
+  // Preserve ordering after either outcome without consuming the caller’s original rejection.
+  // 无论成功或失败均保持顺序，调用方仍能观察原操作的失败。
+  const tail = completion.then(settled, settled);
+  leaseQueues.set(owner, tail);
+}
+
+/** Schedules a replacement for owner after prepare confirms persistence and cancellation.
+ * 待 prepare 确认持久化和取消后，为 owner 安排替换。
+ * Identical signatures share one acknowledgement. False means a newer edit superseded this request before apply.
+ * 相同签名共享一次确认。返回 false 表示在 apply 前已有新编辑取代本次请求。 */
+function scheduleDraftLease(owner: string, signature: string, prepare: () => Promise<void>, apply: () => Promise<boolean>): Promise<boolean> {
+  // The UI action and the following render may request the same set.
+  // 界面操作及随后渲染可能请求相同的附件集合。
+  const pending = pendingLeases.get(owner);
+  if (pending?.signature === signature) return pending.completion;
+  // Another conversation has its own queue and may proceed immediately.
+  // 其他会话拥有独立队列，可立即继续。
+  const previous = leaseQueues.get(owner) ?? Promise.resolve();
+  // A newer snapshot may arrive both before and during the asynchronous write.
+  // 较新的快照可能在异步写入之前或期间到达。
+  const completion: Promise<boolean> = previous.then(async () => {
+    if (pendingLeases.get(owner)?.completion !== completion) return false;
+    await prepare();
+    if (pendingLeases.get(owner)?.completion !== completion) return false;
+    await apply();
+    return true;
+  }).finally(() => {
+    if (pendingLeases.get(owner)?.completion === completion) pendingLeases.delete(owner);
+  });
+  pendingLeases.set(owner, { signature, completion });
+  trackLease(owner, completion);
+  return completion;
+}
+
 // useComposerAttachmentPreparation plans and prepares attachments before prompt submission.
 // useComposerAttachmentPreparation 在提示词提交前规划并准备附件。
 // Parameters: conversation and model identities freeze upload scope; attachments are the canonical draft set.
@@ -259,21 +306,6 @@ export function useComposerAttachmentPreparation(options: {
   // planningRetry resumes a route projection previously stopped by an explicitly retried cancellation.
   // planningRetry 恢复先前被显式重试取消阻止的路线投影。
   const [planningRetry, setPlanningRetry] = React.useState(0);
-  // leaseQueue serializes exact-set replacements so an older async request cannot reacquire a removed attachment.
-  // leaseQueue 串行化精确集合替换，避免较早异步请求重新取得已移除附件。
-  const leaseQueues = React.useRef(new Map<string, Promise<void>>());
-  // Serialise each owner's mutations independently and forget the tail once it settles.
-  // 单独串行化每份草稿的变更，并在最后一个操作结束时释放队列。
-  const trackLease = React.useCallback((owner: string, completion: Promise<void>) => {
-    leaseQueues.current.set(owner, completion);
-    const settled = () => {
-      if (leaseQueues.current.get(owner) === completion) leaseQueues.current.delete(owner);
-    };
-    void completion.then(settled, settled);
-  }, []);
-  // Coalesce outstanding edits per owner so a superseded list cannot reclaim a newly retained source.
-  // 按草稿合并待同步编辑，防止过时列表回收新保留的来源。
-  const pendingLeases = React.useRef(new Map<string, { signature: string; completion: Promise<void> }>());
   // leaseCommittedSignature identifies the exact draft set durably protected by the backend index.
   // leaseCommittedSignature 标识已由后端索引持久保护的精确草稿集合。
   const [leaseCommittedSignature, setLeaseCommittedSignature] = React.useState("");
@@ -418,14 +450,14 @@ export function useComposerAttachmentPreparation(options: {
       throw error;
     });
     trackLease(cancellationScope, queueComposerDraftLeaseAfterCancellation(
-      leaseQueues.current.get(cancellationScope) ?? Promise.resolve(), entry.completion,
+      leaseQueues.get(cancellationScope) ?? Promise.resolve(), entry.completion,
     ));
     await entry.completion;
-  }, [cancellationScope, commitPreparations, trackLease]);
+  }, [cancellationScope, commitPreparations]);
 
   // enqueueDraftLeaseReconciliation orders one exact backend owner replacement after every earlier replacement.
   // enqueueDraftLeaseReconciliation 将单次精确后端所有者替换排在全部先前替换之后。
-  const enqueueDraftLeaseReconciliation = React.useCallback((
+  const enqueueDraftLeaseReconciliation = React.useCallback(async (
     attachments: ComposerAttachmentSummary[],
   ) => {
     const requestedSignature = canonicalDraftLeaseSignature(
@@ -434,48 +466,26 @@ export function useComposerAttachmentPreparation(options: {
       options.conversationId,
       attachments,
     );
-    // UI removal and its committed render can both schedule the same lease.
-    // 界面删除和随后的渲染都可能安排同一份租约。
-    const pending = pendingLeases.current.get(cancellationScope);
-    if (pending?.signature === requestedSignature) return pending.completion;
-    const request = async () => {
-      try {
-        // A swallowed predecessor cannot erase an unresolved cancellation retained by the owner.
-        // 被前序队列处理过的错误不能抹除所有者保留的未确认取消。
+    try {
+      const applied = await scheduleDraftLease(cancellationScope, requestedSignature, async () => {
         await Promise.all(Array.from(cancellations.current.values())
           .filter((entry) => entry.scopeKey === cancellationScope)
           .map((entry) => entry.completion));
-        // Core may reclaim removed bytes during reconciliation. First confirm the durable draft edit.
-        // Core 同步引用时可回收移除的文件，因此先确认持久草稿编辑已写入。
         await options.flushDraft();
-        if (pendingLeases.current.get(cancellationScope)?.completion !== result) return;
-        await reconcileComposerAttachmentDraftLease(
-          options.projectId,
-          options.conversationId,
-          options.draftSlotKey,
-          attachments,
-        );
-        if (expectedLeaseSignatureRef.current === requestedSignature) {
-          setLeaseCommittedSignature(requestedSignature);
-          setLeaseError(null);
-        }
-      } catch (error) {
-        if (attachments.length && expectedLeaseSignatureRef.current === requestedSignature) {
-          setLeaseError(error instanceof Error
-            ? error.message
-            : "Attachment draft persistence failed; retry before sending.");
-        }
-        throw error;
+      }, () => reconcileComposerAttachmentDraftLease(
+        options.projectId, options.conversationId, options.draftSlotKey, attachments,
+      ));
+      if (applied && expectedLeaseSignatureRef.current === requestedSignature) {
+        setLeaseCommittedSignature(requestedSignature);
+        setLeaseError(null);
       }
-    };
-    const previous = leaseQueues.current.get(cancellationScope) ?? Promise.resolve();
-    const result: Promise<void> = previous.then(request, request).finally(() => {
-      if (pendingLeases.current.get(cancellationScope)?.completion === result) pendingLeases.current.delete(cancellationScope);
-    });
-    pendingLeases.current.set(cancellationScope, { signature: requestedSignature, completion: result });
-    trackLease(cancellationScope, result);
-    return result;
-  }, [cancellationScope, options.conversationId, options.draftSlotKey, options.flushDraft, options.projectId, trackLease]);
+    } catch (error) {
+      if (attachments.length && expectedLeaseSignatureRef.current === requestedSignature) {
+        setLeaseError(error instanceof Error ? error.message : "Attachment draft persistence failed; retry before sending.");
+      }
+      throw error;
+    }
+  }, [cancellationScope, options.conversationId, options.draftSlotKey, options.flushDraft, options.projectId]);
 
   React.useEffect(() => {
     if (!canonicalAttachments.length) {
