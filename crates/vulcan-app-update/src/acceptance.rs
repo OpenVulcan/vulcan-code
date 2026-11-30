@@ -147,13 +147,24 @@ struct Release {
 /// Publishes signed objects and advances the stable channel pointer to `version`.
 /// 发布签名对象，并将稳定通道指针推进至 `version`。
 fn publish(directory: &Path, version: &str, files: &[(&str, &[u8])]) -> Release {
+    publish_component(directory, version, "core", files)
+}
+
+/// Publishes signed files for one named component and returns the matching install inputs.
+/// 发布指定组件的签名文件，并返回对应的安装输入。
+fn publish_component(
+    directory: &Path,
+    version: &str,
+    component: &str,
+    files: &[(&str, &[u8])],
+) -> Release {
     let platform = Platform::current().expect("supported test platform");
     let mut packs = PackBuilder::new(directory, HashMap::new());
     for (_, content) in files {
         packs.add(content).expect("pack file");
     }
     let locations = packs.finish().expect("write compressed packs").locations;
-    let name = ComponentName::new("core").expect("component");
+    let name = ComponentName::new(component).expect("component");
     let index = ComponentIndex::new(
         name.clone(),
         files
@@ -495,5 +506,58 @@ fn disabled_automatic_download_leaves_the_offer_for_manual_action() {
     }
     assert!(!source.take_ranges().is_empty());
     assert_eq!(updater.snapshot().ready_version.as_deref(), Some("1.0.1"));
+    assert_waiting(&installed, &host);
+}
+
+/// Restores a missing browser entry from the running release and checks that the omitted component is never reported as repaired.
+/// 从运行版本恢复丢失的浏览器入口，验证未选装的组件不会被误报为修复成功。
+#[test]
+fn browser_repair_uses_the_recorded_running_release_and_restores_the_missing_entry() {
+    let directory = tempfile::tempdir().expect("private installation");
+    let objects = directory.path().join("feed");
+    let source = Source::new(objects.clone());
+    let (without_browser, _, host) = fixture(directory.path(), &source, false);
+    assert_eq!(without_browser.browser_component_installed(), Some(false));
+    assert!(without_browser.repair_installed_browser().is_err());
+    assert!(source.take_ranges().is_empty());
+
+    // A separate installation uses the same signed feed, with an explicit browser selection.
+    // 另一套安装使用同一签名源，并显式选装浏览器。
+    let entry = "browser/runtime/chromium-host/main.js";
+    let release = publish_component(
+        &objects,
+        "1.0.1",
+        vulcan_install_core::names::BROWSER_COMPONENT,
+        &[(entry, b"browser host"), ("browser/chromium", b"chromium")],
+    );
+    let root = InstallRoot::new(directory.path().join("with-browser"));
+    {
+        let lock = root.lock().unwrap();
+        Assembly::new(&root, &lock, &release.manifest, vec![release.index.clone()])
+            .unwrap()
+            .prepare()
+            .unwrap()
+            .complete(&mut DirectoryPackSource::new(&objects))
+            .unwrap();
+        root.switch_to(&lock, &release.manifest.version).unwrap();
+    }
+    let installed = Installed {
+        root,
+        version: release.manifest.version,
+        platform: release.manifest.platform,
+        install_epoch: release.manifest.install_epoch,
+        components: vec![release.index.component],
+        executable: entry.into(),
+    };
+    let updater = open(&installed, &source.origin, &host, false);
+    let missing = installed.root.version_dir(&installed.version).join(entry);
+    std::fs::remove_file(&missing).unwrap();
+    assert_eq!(updater.browser_component_installed(), Some(true));
+    updater.repair_installed_browser().unwrap();
+    assert_eq!(std::fs::read(&missing).unwrap(), b"browser host");
+    assert_eq!(updater.snapshot().repaired_files, Some(1));
+    assert_eq!(source.take_ranges().len(), 1);
+    updater.repair_installed_browser().unwrap();
+    assert!(source.take_ranges().is_empty());
     assert_waiting(&installed, &host);
 }

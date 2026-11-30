@@ -101,6 +101,11 @@ pub(crate) fn install_app_updater(state: &SharedServiceBridgeState, emitter: &Se
         }),
     );
     if APP_UPDATER.set(updater.clone()).is_ok() {
+        if let Err(error) = crate::browser::service_browser_manager(state)
+            .and_then(|manager| manager.configure_release_repair(updater.clone()))
+        {
+            tracing::warn!("[app-update] could not register browser repair: {error}");
+        }
         updater.start();
     }
 }

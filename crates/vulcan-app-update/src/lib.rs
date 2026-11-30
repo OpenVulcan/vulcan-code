@@ -630,6 +630,35 @@ impl AppUpdater {
         )
     }
 
+    /// Returns whether the verified installation layout records the optional browser, or None outside it.
+    /// 返回已识别的安装布局是否登记了可选浏览器，无法识别的布局返回空。
+    pub fn browser_component_installed(&self) -> Option<bool> {
+        Some(
+            self.inner
+                .installed
+                .as_ref()
+                .ok()?
+                .components
+                .iter()
+                .any(|component| {
+                    component.as_str() == vulcan_install_core::names::BROWSER_COMPONENT
+                }),
+        )
+    }
+
+    /// Runs the signed repair on the caller's worker and returns its own result, including cancellation.
+    /// 在调用方工作线程执行签名安装修复，返回本次操作的结果，包括取消。
+    pub fn repair_installed_browser(&self) -> Result<(), String> {
+        if self.browser_component_installed() != Some(true) {
+            return Err(String::from(
+                "The browser is not installed in this release layout.",
+            ));
+        }
+        self.inner.claim(AppUpdateActivity::Repairing)?;
+        self.inner
+            .run_claimed(AppUpdateOperation::Repair, Inner::repair)
+    }
+
     /// Cancels a running download or repair; what is complete is kept for the next attempt.
     /// 取消进行中的下载或修复；已完成的部分保留给下一次尝试。
     pub fn cancel(&self) -> AppUpdateSnapshot {
@@ -905,7 +934,7 @@ impl Inner {
         work: fn(&Self, &Installed, &mut Downloader) -> Result<(), FormatError>,
     ) {
         if self.claim(activity).is_ok() {
-            self.run_claimed(operation, work);
+            let _ = self.run_claimed(operation, work);
         }
     }
 
@@ -915,7 +944,7 @@ impl Inner {
         &self,
         operation: AppUpdateOperation,
         work: fn(&Self, &Installed, &mut Downloader) -> Result<(), FormatError>,
-    ) {
+    ) -> Result<(), String> {
         self.notify();
         let result = match &self.installed {
             Ok(installed) => self.downloader().and_then(|mut downloader| {
@@ -965,7 +994,7 @@ impl Inner {
             AppUpdateActivity::Idle
         };
         state.automatic_download = automatic;
-        match result {
+        match &result {
             Ok(()) => {}
             Err(FormatError::Cancelled) => {}
             Err(error) => {
@@ -978,10 +1007,10 @@ impl Inner {
         }
         drop(state);
         if automatic {
-            self.run_claimed(AppUpdateOperation::Download, Self::download);
-        } else {
-            self.notify();
+            return self.run_claimed(AppUpdateOperation::Download, Self::download);
         }
+        self.notify();
+        result.map_err(|error| error.to_string())
     }
 
     /// A downloader for the configured route, starting with the origin that answered last.
@@ -1257,7 +1286,7 @@ impl Inner {
         let lock = root.lock()?;
         let manifest = read_manifest(
             downloader,
-            BUILT_IN_KEYS,
+            self.keys,
             &installed.version,
             installed.platform,
         )?;

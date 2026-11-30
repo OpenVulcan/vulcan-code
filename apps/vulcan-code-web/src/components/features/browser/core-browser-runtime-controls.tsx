@@ -66,12 +66,14 @@ export function CoreBrowserRuntimeControls({ compact = false }: { compact?: bool
   return <div className="vk-browser-runtime">
     <div>
       <span role="status">{busy
-        ? t("browser.downloadingAndVerifyingThe")
+        ? t(status?.componentInstalled ? "settings.appUpdate.repairing" : "browser.downloadingAndVerifyingThe")
         : status?.ready ? t("browser.coreBrowserReady")
+        : status?.componentInstalled === false ? t("browser.optionalNotInstalled")
         : status ? t("browser.builtInCoreBrowser")
         : t("browser.checkingCoreBrowser")}</span>
       {status?.canInstall && <Button type="button" size="sm" variant="outline" disabled={busy}
-        onClick={() => void start()}>{t(status.ready ? "browser.repairComponent" : "browser.installRepairComponent")}</Button>}
+        title={status.componentInstalled ? t("settings.appUpdate.repairHint") : undefined}
+        onClick={() => void start()}>{t(status.ready || status.componentInstalled ? "browser.repairComponent" : "browser.installRepairComponent")}</Button>}
       <Button type="button" size="sm" variant="ghost" disabled={starting} onClick={() => void refresh()}>
         {t("browser.refreshStatus")}
       </Button>

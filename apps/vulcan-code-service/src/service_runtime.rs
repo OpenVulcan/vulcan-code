@@ -301,13 +301,15 @@ pub(crate) fn service_browser_host_runtime(
     let root = runtime_layout_root(&manifest_path)?;
     let executable = resolve_layout_entry(&root, &manifest.browser_host_executable)?;
     let entry = resolve_layout_entry(&root, &manifest.browser_host_entry)?;
-    let chromium_entry = manifest.chromium_executable.as_deref()
-        .ok_or("Built-in Chromium is missing. Repair the application installation (developers: run make sync and rebuild).")?;
+    let chromium_entry = manifest
+        .chromium_executable
+        .as_deref()
+        .ok_or("The runtime layout does not declare a Chromium executable.")?;
     let chromium_executable = resolve_layout_entry(&root, chromium_entry)?;
     for file in [&executable, &entry, &chromium_executable] {
         if !file.is_file() {
             return Err(format!(
-                "Built-in browser component is missing: {}. Repair the application installation (developers: run make sync and rebuild).",
+                "The browser runtime file is missing: {}",
                 file.display()
             ));
         }

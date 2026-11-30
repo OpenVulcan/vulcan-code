@@ -2,6 +2,7 @@
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { readLocaleMessage } from "@/i18n";
 import { CoreBrowserRuntimeControls } from "./core-browser-runtime-controls";
 import { getCoreBrowserRuntimeStatus, installCoreBrowserRuntime, type CoreBrowserRuntimeStatus } from "@/service/core-browser-service";
 
@@ -21,7 +22,7 @@ let status: CoreBrowserRuntimeStatus;
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.clearAllMocks();
-  status = { ready: false, canInstall: true, diagnostic: "Chromium missing", installation: null };
+  status = { ready: false, canInstall: true, componentInstalled: null, diagnostic: "Chromium missing", installation: null };
   vi.mocked(getCoreBrowserRuntimeStatus).mockImplementation(async () => status);
   host = document.createElement("div"); document.body.append(host); root = createRoot(host);
 });
@@ -62,4 +63,18 @@ it("shows the distribution problem when this Core has no installer", async () =>
   expect(host.textContent).toContain("installer missing");
   expect(host.textContent).not.toContain("安装／修复浏览器组件");
   expect(button("刷新状态")).toBeDefined();
+});
+
+// Verifies that a missing file in a selected component exposes repair, and an omitted option has its own status.
+// 验证已选装组件缺文件时提供修复入口，未选装组件则显示独立状态。
+it("distinguishes a recorded browser from an omitted optional component", async () => {
+  status.componentInstalled = true;
+  await act(async () => root.render(<CoreBrowserRuntimeControls />));
+  expect(button(readLocaleMessage("zh-CN", "browser.repairComponent"))).toBeDefined();
+  status = { ...status, componentInstalled: false, canInstall: false, diagnostic: null };
+  await act(async () => button(readLocaleMessage("zh-CN", "browser.refreshStatus")).click());
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.textContent).toContain(readLocaleMessage("zh-CN", "browser.optionalNotInstalled"));
+  expect(button(readLocaleMessage("zh-CN", "browser.repairComponent"))).toBeUndefined();
+  expect(installCoreBrowserRuntime).not.toHaveBeenCalled();
 });

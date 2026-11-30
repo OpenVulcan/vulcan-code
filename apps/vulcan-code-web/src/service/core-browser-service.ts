@@ -33,6 +33,9 @@ export interface CoreBrowserRuntimeStatus {
   // Recovery capability and diagnostic are reported by the owning Core host.
   // 恢复能力及诊断由所属 Core 宿主报告。
   canInstall: boolean;
+  // Recorded selection for this Core installation. Null denotes a layout without an installation record.
+  // 当前 Core 安装记录中的选装状态。空值表示此布局无可用安装记录。
+  componentInstalled: boolean | null;
   diagnostic: string | null;
   // Installation remains queryable after the initiating view closes.
   // 发起界面关闭后，安装仍可查询。

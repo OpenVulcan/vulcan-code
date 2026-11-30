@@ -37,6 +37,9 @@ pub struct BrowserRuntimeStatus {
     /// Whether this Core host registered an installer.
     /// 此 Core 宿主是否注册了安装器。
     pub can_install: bool,
+    /// Whether the managed installation includes this component. None means no installation record is available.
+    /// 受管理的安装是否包含此组件，空值表示无可用安装记录。
+    pub component_installed: Option<bool>,
     /// Diagnostic for a missing or damaged runtime.
     /// 缺失或损坏运行时的诊断。
     pub diagnostic: Option<String>,
@@ -52,6 +55,9 @@ pub(super) struct BrowserRuntimeMaintenance {
     /// Explicit host capability; no guessed installer or download path.
     /// 显式宿主能力；不猜测安装器或下载路径。
     installer: Option<BrowserRuntimeInstaller>,
+    /// Recorded component choice supplied by the updater when it detects the installed layout.
+    /// 更新器识别安装布局后提供的组件选择记录。
+    component_installed: Option<bool>,
     /// Read-only resolver discovers completed installation after a Core restart.
     /// 只读解析器在 Core 重启后发现已完成的安装。
     inspector: Option<BrowserRuntimeInstaller>,
@@ -79,6 +85,28 @@ impl BrowserManager {
         maintenance.installer = installer;
         maintenance.inspector = inspector;
         maintenance.diagnostic = diagnostic;
+        Ok(())
+    }
+
+    /// Binds the current installation's signed repair to the browser worker and its existing local inspector.
+    /// 将当前安装的签名修复绑定到浏览器任务和既有的本地检查器。
+    pub(crate) fn configure_release_repair(
+        &self,
+        updater: vulcan_app_update::AppUpdater,
+    ) -> Result<(), String> {
+        let mut maintenance = self
+            .runtime_maintenance
+            .lock()
+            .map_err(|_| "browser runtime maintenance lock poisoned")?;
+        maintenance.component_installed = updater.browser_component_installed();
+        if maintenance.component_installed == Some(true)
+            && let Some(inspect) = maintenance.inspector.clone()
+        {
+            maintenance.installer = Some(Arc::new(move || {
+                updater.repair_installed_browser()?;
+                inspect()
+            }));
+        }
         Ok(())
     }
 
@@ -122,10 +150,16 @@ impl BrowserManager {
         Ok(BrowserRuntimeStatus {
             ready,
             can_install: maintenance.installer.is_some(),
-            diagnostic: if ready {
+            component_installed: maintenance.component_installed,
+            diagnostic: if ready || maintenance.component_installed == Some(false) {
                 None
             } else {
-                Some(maintenance.diagnostic.clone().unwrap_or_else(|| "Core browser runtime is missing or damaged. Install or repair the browser component.".into()))
+                Some(
+                    maintenance
+                        .diagnostic
+                        .clone()
+                        .unwrap_or_else(|| "The Core browser runtime is unavailable.".into()),
+                )
             },
             installation: maintenance.task.clone(),
         })
@@ -143,7 +177,10 @@ impl BrowserManager {
         {
             return Ok(task.clone());
         }
-        let installer = maintenance.installer.clone().ok_or("This Core distribution has no browser installer. Rebuild or update the desktop runtime package.")?;
+        let installer = maintenance
+            .installer
+            .clone()
+            .ok_or("Browser installation or repair is unavailable for this Core installation.")?;
         let task = BrowserRuntimeInstallTask {
             task_id: uuid::Uuid::new_v4().to_string(),
             state: "running".into(),

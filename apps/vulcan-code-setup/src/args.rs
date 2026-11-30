@@ -175,7 +175,7 @@ pub struct UninstallOptions {
 
 /// The built-in browser component (`scripts/release-components.json`).
 /// 内置浏览器组件（`scripts/release-components.json`）。
-pub const BROWSER_COMPONENT: &str = "browser";
+pub use vulcan_install_core::names::BROWSER_COMPONENT;
 
 /// Components that `--with` may add; the desktop app has `--gui`, the others are always installed.
 /// `--with` 可以添加的组件；桌面应用使用 `--gui`，其余组件总是安装。
