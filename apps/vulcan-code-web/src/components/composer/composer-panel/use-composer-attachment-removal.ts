@@ -1,4 +1,6 @@
 import React from "react";
+import { useI18n } from "@/i18n";
+import { toast } from "@/ui-kit/primitives/toast";
 import { composerAttachmentIdentity } from "@/service/composer-attachment-reference";
 import type { ComposerAttachmentSummary } from "@/types";
 import type { ComposerAttachmentPreparationController } from "./use-composer-attachment-preparation";
@@ -17,47 +19,63 @@ interface ComposerAttachmentRemovalOptions {
   preparation: ComposerAttachmentPreparationController;
   // remove removes the exact captured object using a functional state update.
   // remove 通过函数式状态更新移除精确捕获对象。
-  remove: (attachment: ComposerAttachmentSummary) => void;
+  remove: (attachment: ComposerAttachmentSummary) => ComposerAttachmentSummary[] | null;
 }
 
 // useComposerAttachmentRemoval keeps source release and UI removal behind confirmed cancellation.
 // useComposerAttachmentRemoval 将来源释放与界面移除保持在已确认取消之后。
 // Parameter: options supplies the current owner and existing mutations; returns an awaitable index handler.
 // 参数：options 提供当前所有者与现有变更方法；返回可等待的索引处理函数。
-// A concurrent replacement restores its exact lease and requires another deliberate removal action.
-// 并发替换会恢复其精确租约，并要求再次明确执行移除动作。
+// Only the original occurrence can be detached after cancellation.
+// 取消完成后只允许移除原来的附件。
 export function useComposerAttachmentRemoval(options: ComposerAttachmentRemovalOptions): (index: number) => Promise<void> {
+  // The retry remains bound to the owner even when a toast outlives its original tile.
+  // 即使提示比原附件卡片存续更久，重试也始终绑定原草稿。
+  const { t } = useI18n();
   // latest contains committed UI facts, not an abandoned concurrent render.
   // latest 包含已提交界面事实，而非被放弃的并发渲染。
-  const latest = React.useRef(options);
-  React.useLayoutEffect(() => { latest.current = options; }, [options]);
+  const latest = React.useRef<ComposerAttachmentRemovalOptions | null>(options);
+  React.useLayoutEffect(() => {
+    latest.current = options;
+    return () => { latest.current = null; };
+  }, [options]);
   return React.useCallback(async (index: number) => {
     // owner and attachment freeze the exact click target before cancellation can yield.
     // owner 与 attachment 在取消让出执行前冻结精确点击目标。
     const owner = latest.current;
+    if (!owner) return;
     const attachment = owner.attachments[index];
     if (!attachment) return;
     // attachmentId uses the same occurrence identity as the preparation controller.
     // attachmentId 使用与准备控制器相同的出现身份。
     const attachmentId = composerAttachmentIdentity(attachment, index);
     if (attachmentId) await owner.preparation.cancel(attachmentId);
-    // current includes additions made during cancellation, without crossing into another draft.
-    // current 包含取消期间新增的附件，但不会跨入其他草稿。
+    // Commit the user's edit before releasing its lease. Core can reclaim the last copy during
+    // reconciliation, so a later render must never try to put the released asset back.
+    // 先提交用户的删除，再释放引用。Core 可在同步时回收最后一份暂存文件，
+    // 后续渲染因此绝不能再尝试把已释放的资产放回草稿。
     const current = latest.current;
-    if (current.draftSlotKey !== owner.draftSlotKey || !current.attachments.includes(attachment)) return;
-    // remaining is the exact post-removal lease set, including concurrent additions.
-    // remaining 是精确的移除后租约集合，包含并发新增项。
-    const remaining = current.attachments.filter((candidate) => candidate !== attachment);
-    await current.preparation.reconcileDraft(remaining);
-    // settled detects a replacement that occurred while the lease RPC was in flight.
-    // settled 检测租约 RPC 在途期间发生的替换。
-    const settled = latest.current;
-    if (settled.draftSlotKey !== current.draftSlotKey || settled.attachments !== current.attachments) {
-      await current.preparation.reconcileDraft(settled.draftSlotKey === current.draftSlotKey
-        ? settled.attachments
-        : current.attachments);
-      return;
+    if (!current || current.draftSlotKey !== owner.draftSlotKey || !current.attachments.includes(attachment)) return;
+    const remaining = current.remove(attachment);
+    if (remaining === null) return;
+    // Retry only with the same owner's latest set so newer screenshots keep their leases.
+    // 重试时只使用同一草稿的最新集合，保留后来加入的截图。
+    const slot = current.draftSlotKey;
+    async function synchronize(preparation: ComposerAttachmentPreparationController, images: ComposerAttachmentSummary[]): Promise<void> {
+      try {
+        await preparation.reconcileDraft(images);
+      } catch (error) {
+        const active = latest.current;
+        if (active?.draftSlotKey !== slot) return;
+        toast.error(error instanceof Error ? error.message : String(error), {
+          id: `attachment-removal:${slot}`,
+          action: { label: t("requestContext.retry"), onClick: () => {
+            const retryOwner = latest.current;
+            if (retryOwner?.draftSlotKey === slot) void synchronize(retryOwner.preparation, retryOwner.attachments);
+          } },
+        });
+      }
     }
-    current.remove(attachment);
-  }, []);
+    await synchronize(current.preparation, remaining);
+  }, [t]);
 }

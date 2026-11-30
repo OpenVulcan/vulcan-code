@@ -1,4 +1,4 @@
-import type { SessionDraftRpcV1 } from "@/service/conversation-session-drafts-v1";
+import type { SessionDraftRpcV1, SessionDraftV1 } from "@/service/conversation-session-drafts-v1";
 import type { ComposerAttachmentSummary } from "@/types";
 
 /** SESSION_DRAFT_WRITE_INTERVAL_MS is the least time between two writes of one session's draft while typing. The
@@ -26,6 +26,10 @@ interface PendingSessionDraftWriteV1 {
  * 仅由协调器持有的单会话可变排空状态。
  */
 interface SessionDraftWriteEntryV1 {
+  /** Latest local edit until its own write is acknowledged, including after a failed write.
+   * 在对应写入得到确认前保存最新本地编辑，写入失败后也保留。
+   */
+  unacknowledged: PendingSessionDraftWriteV1 | null;
   pending: PendingSessionDraftWriteV1 | null;
   running: Promise<void> | null;
   lastError: unknown;
@@ -90,6 +94,7 @@ export class SessionDraftWriteCoordinatorV1 {
       attachments: attachments.map((attachment) => ({ ...attachment })),
       coalesce,
     };
+    entry.unacknowledged = entry.pending;
     if (!coalesce) {
       entry.wake?.();
     }
@@ -98,13 +103,30 @@ export class SessionDraftWriteCoordinatorV1 {
     }
   }
 
+  /** Reads the selected session's draft, honoring an edit still awaiting its own acknowledgement.
+   * 读取指定会话的草稿，并保留尚未收到对应写入确认的本地编辑。
+   */
+  async read(sessionId: string): Promise<SessionDraftV1> {
+    // A slow or failed write must neither resurrect a removed image nor block navigation.
+    // 写入缓慢或失败时，不应恢复已删除的图片，也不应阻塞切换会话。
+    const edit = this.entries.get(sessionId)?.unacknowledged;
+    if (!edit) return this.client.read(sessionId);
+    return { sessionId, text: edit.text, attachments: edit.attachments.map(attachment => ({ ...attachment })) };
+  }
+
   /** Waits until every payload queued for one session is durably acknowledged.
    * 等待一个会话排入的全部载荷获得可靠确认。
    */
-  async flush(sessionId: string): Promise<void> {
+  async flush(sessionId: string, retryFailed = false): Promise<void> {
     const entry = this.entries.get(sessionId);
     if (!entry) {
       return;
+    }
+    // A new lease attempt can retry the latest failed edit before touching the managed assets.
+    // 新的租约同步可先重试最新的失败编辑，再操作托管附件。
+    if (retryFailed && !entry.running && entry.unacknowledged && entry.lastError !== null) {
+      const edit = entry.unacknowledged;
+      this.enqueue(sessionId, edit.text, edit.attachments);
     }
     entry.flushes += 1;
     entry.wake?.();
@@ -154,6 +176,7 @@ export class SessionDraftWriteCoordinatorV1 {
       return existing;
     }
     const created: SessionDraftWriteEntryV1 = {
+      unacknowledged: null,
       pending: null,
       running: null,
       lastError: null,
@@ -198,6 +221,7 @@ export class SessionDraftWriteCoordinatorV1 {
           await (keepalive
             ? this.client.write(pending.sessionId, pending.text, pending.attachments, { keepalive })
             : this.client.write(pending.sessionId, pending.text, pending.attachments));
+          if (entry.unacknowledged === pending) entry.unacknowledged = null;
           entry.lastError = null;
         } catch (error) {
           entry.lastError = error;

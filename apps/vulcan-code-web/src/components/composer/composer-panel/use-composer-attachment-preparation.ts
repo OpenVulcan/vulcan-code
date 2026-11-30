@@ -221,6 +221,9 @@ export function useComposerAttachmentPreparation(options: {
   // Canonical staged draft attachments.
   // 规范已暂存草稿附件。
   attachments: ComposerAttachmentSummary[];
+  // Flush the exact owner's durable writes before replacing its lease.
+  // 替换租约前确认其所属草稿已写入。
+  flushDraft: () => Promise<void>;
   // Replaces only still-current original objects with server-issued PNG assets before a new lease and plan.
   // 在新租约及规划前，仅将仍为当前对象的原附件替换为服务签发的PNG资产。
   onConvertedAttachments: (replacements: ReadonlyMap<ComposerAttachmentSummary, ComposerAttachmentSummary>) => void;
@@ -258,7 +261,19 @@ export function useComposerAttachmentPreparation(options: {
   const [planningRetry, setPlanningRetry] = React.useState(0);
   // leaseQueue serializes exact-set replacements so an older async request cannot reacquire a removed attachment.
   // leaseQueue 串行化精确集合替换，避免较早异步请求重新取得已移除附件。
-  const leaseQueue = React.useRef<Promise<void>>(Promise.resolve());
+  const leaseQueues = React.useRef(new Map<string, Promise<void>>());
+  // Serialise each owner's mutations independently and forget the tail once it settles.
+  // 单独串行化每份草稿的变更，并在最后一个操作结束时释放队列。
+  const trackLease = React.useCallback((owner: string, completion: Promise<void>) => {
+    leaseQueues.current.set(owner, completion);
+    const settled = () => {
+      if (leaseQueues.current.get(owner) === completion) leaseQueues.current.delete(owner);
+    };
+    void completion.then(settled, settled);
+  }, []);
+  // Coalesce outstanding edits per owner so a superseded list cannot reclaim a newly retained source.
+  // 按草稿合并待同步编辑，防止过时列表回收新保留的来源。
+  const pendingLeases = React.useRef(new Map<string, { signature: string; completion: Promise<void> }>());
   // leaseCommittedSignature identifies the exact draft set durably protected by the backend index.
   // leaseCommittedSignature 标识已由后端索引持久保护的精确草稿集合。
   const [leaseCommittedSignature, setLeaseCommittedSignature] = React.useState("");
@@ -402,12 +417,11 @@ export function useComposerAttachmentPreparation(options: {
         : { ...current });
       throw error;
     });
-    leaseQueue.current = queueComposerDraftLeaseAfterCancellation(leaseQueue.current, entry.completion);
-    // Observing rejection prevents a detached queue tail from becoming an unhandled promise.
-    // 观察拒绝，避免分离的队列尾成为未处理 Promise。
-    void leaseQueue.current.catch(() => undefined);
+    trackLease(cancellationScope, queueComposerDraftLeaseAfterCancellation(
+      leaseQueues.current.get(cancellationScope) ?? Promise.resolve(), entry.completion,
+    ));
     await entry.completion;
-  }, [cancellationScope, commitPreparations]);
+  }, [cancellationScope, commitPreparations, trackLease]);
 
   // enqueueDraftLeaseReconciliation orders one exact backend owner replacement after every earlier replacement.
   // enqueueDraftLeaseReconciliation 将单次精确后端所有者替换排在全部先前替换之后。
@@ -420,6 +434,10 @@ export function useComposerAttachmentPreparation(options: {
       options.conversationId,
       attachments,
     );
+    // UI removal and its committed render can both schedule the same lease.
+    // 界面删除和随后的渲染都可能安排同一份租约。
+    const pending = pendingLeases.current.get(cancellationScope);
+    if (pending?.signature === requestedSignature) return pending.completion;
     const request = async () => {
       try {
         // A swallowed predecessor cannot erase an unresolved cancellation retained by the owner.
@@ -427,8 +445,10 @@ export function useComposerAttachmentPreparation(options: {
         await Promise.all(Array.from(cancellations.current.values())
           .filter((entry) => entry.scopeKey === cancellationScope)
           .map((entry) => entry.completion));
-        // The boolean reports a changed set; both true and false acknowledge a successful exact-set reconciliation.
-        // 布尔值报告集合是否变化；真与假均确认精确集合协调成功。
+        // Core may reclaim removed bytes during reconciliation. First confirm the durable draft edit.
+        // Core 同步引用时可回收移除的文件，因此先确认持久草稿编辑已写入。
+        await options.flushDraft();
+        if (pendingLeases.current.get(cancellationScope)?.completion !== result) return;
         await reconcileComposerAttachmentDraftLease(
           options.projectId,
           options.conversationId,
@@ -440,7 +460,7 @@ export function useComposerAttachmentPreparation(options: {
           setLeaseError(null);
         }
       } catch (error) {
-        if (expectedLeaseSignatureRef.current === requestedSignature) {
+        if (attachments.length && expectedLeaseSignatureRef.current === requestedSignature) {
           setLeaseError(error instanceof Error
             ? error.message
             : "Attachment draft persistence failed; retry before sending.");
@@ -448,10 +468,14 @@ export function useComposerAttachmentPreparation(options: {
         throw error;
       }
     };
-    const result = leaseQueue.current.then(request, request);
-    leaseQueue.current = result.catch(() => undefined);
+    const previous = leaseQueues.current.get(cancellationScope) ?? Promise.resolve();
+    const result: Promise<void> = previous.then(request, request).finally(() => {
+      if (pendingLeases.current.get(cancellationScope)?.completion === result) pendingLeases.current.delete(cancellationScope);
+    });
+    pendingLeases.current.set(cancellationScope, { signature: requestedSignature, completion: result });
+    trackLease(cancellationScope, result);
     return result;
-  }, [cancellationScope, options.conversationId, options.draftSlotKey, options.projectId]);
+  }, [cancellationScope, options.conversationId, options.draftSlotKey, options.flushDraft, options.projectId, trackLease]);
 
   React.useEffect(() => {
     if (!canonicalAttachments.length) {
@@ -960,9 +984,6 @@ function canonicalDraftLeaseSignature(
   conversationId: string | null,
   attachments: readonly ComposerAttachmentSummary[],
 ): string {
-  if (!attachments.length) {
-    return "";
-  }
   return JSON.stringify([
     draftSlotKey,
     projectId,

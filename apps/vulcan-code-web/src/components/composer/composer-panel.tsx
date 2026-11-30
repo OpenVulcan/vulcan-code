@@ -434,6 +434,7 @@ export function ComposerPanel(props: {
     routePlanningRevision,
     routeSelectionPending,
     attachments,
+    flushDraft: composerDraft.flushAttachmentDraft,
     onConvertedAttachments: installWithSources,
   });
   // removePreparedAttachment binds asynchronous removal to the exact draft owner and object.
@@ -451,9 +452,9 @@ export function ComposerPanel(props: {
       return;
     }
     void removePreparedAttachment(index).catch((error: unknown) => {
-      toast.error(error instanceof Error ? error.message : String(error));
+      toast.error(error instanceof Error ? error.message : String(error), { id: `attachment-removal:${draftSlotKey}` });
     });
-  }, [removePreparedAttachment]);
+  }, [draftSlotKey, removePreparedAttachment]);
   // handleAttachmentPicker blocks new file selection while a queued prompt owns the draft gate.
   // handleAttachmentPicker 在队列提示词持有草稿门控期间阻止新的文件选择。
   const handleAttachmentPicker = React.useCallback((kind: string | null) => {

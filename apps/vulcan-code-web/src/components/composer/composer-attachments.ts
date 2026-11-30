@@ -94,7 +94,7 @@ export interface UseComposerAttachmentsState {
   handleComposerDrop: (event: React.DragEvent<HTMLElement>) => void;
   // removeComposerAttachment removes only the captured object, never a later occupant of its old index.
   // removeComposerAttachment 只移除捕获的对象，绝不移除后来占用旧索引的附件。
-  removeComposerAttachment: (attachment: ComposerAttachmentSummary) => void;
+  removeComposerAttachment: (attachment: ComposerAttachmentSummary) => ComposerAttachmentSummary[] | null;
   // invalidatePendingAttachmentStaging prevents an older async file selection from entering a replacement draft.
   // invalidatePendingAttachmentStaging 阻止较早的异步文件选择进入替换后的草稿。
   invalidatePendingAttachmentStaging: () => void;
@@ -310,8 +310,14 @@ export function useComposerAttachments(args: UseComposerAttachmentsArgs): UseCom
   // Returns nothing; a replaced or already removed object leaves the current draft unchanged.
   // 无返回值；对象已被替换或移除时保持当前草稿不变。
   const removeComposerAttachment = React.useCallback((attachment: ComposerAttachmentSummary) => {
-    setAttachments((current) => current.filter((candidate) => candidate !== attachment));
-  }, []);
+    // Use the synchronous draft ref so two clicks in one React batch see each other's removals.
+    // 使用同步草稿引用，使同一批 React 更新中的两次删除都能看到对方的修改。
+    const current = attachmentsRef.current;
+    if (!current.includes(attachment)) return null;
+    const remaining = current.filter((candidate) => candidate !== attachment);
+    setAttachments(remaining);
+    return remaining;
+  }, [setAttachments]);
 
   // invalidatePendingAttachmentStaging advances the draft generation without cancelling canonical asset persistence.
   // invalidatePendingAttachmentStaging 推进草稿代际，但不取消规范资产的持久化。

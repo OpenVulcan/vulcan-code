@@ -106,6 +106,10 @@ export interface ComposerQueuedDraftReplacementToken {
  * UseComposerSessionDraftState 暴露一个完整一致的输入区草稿事务边界。
  */
 export interface UseComposerSessionDraftState extends Omit<UseComposerAttachmentsState, "setAttachments"> {
+  /** Waits for this owner's draft writes before Core may reclaim an attachment source.
+   * 在 Core 回收附件来源前等待此草稿的写入确认。
+   */
+  flushAttachmentDraft: () => Promise<void>;
   /** Installs server-issued PNG replacements only for exact original objects still owned by this draft.
    * 仅为此草稿仍持有的精确原对象安装服务签发的PNG替代附件。
    */
@@ -169,6 +173,10 @@ if (typeof window !== "undefined") window.addEventListener("pagehide", writeDraf
 // A hot replacement brings its own coordinator, so the replaced module's listener leaves with it.
 // 热替换会带来新的协调器，因此被替换模块的监听器随之移除。
 import.meta.hot?.dispose(() => window.removeEventListener("pagehide", writeDraftsOnPageHide));
+
+// The new owner has no visible attachments until its own draft state is installed.
+// 新草稿状态就位前，新会话没有可投影的附件。
+const noOwnerAttachments: ComposerAttachmentSummary[] = [];
 
 /** Creates a detached attachment array for refs, state, and transport ownership.
  * 为 ref、状态与传输所有权创建脱离引用的附件数组。
@@ -269,6 +277,9 @@ export function useComposerSessionDraft(
     draftSlotKey: draftKey,
     sessionId: options.conversationId,
   });
+  // React commits the owner tag with its text and attachments in the layout transition below.
+  // React 在下方布局切换中同时提交归属标记、文本和附件。
+  const [renderedOwnerKey, setRenderedOwnerKey] = React.useState(draftKey);
   const ownerInitializedRef = React.useRef(false);
   const hydrationGenerationRef = React.useRef(0);
   const hydratingOwnerKeyRef = React.useRef<string | null>(null);
@@ -289,8 +300,44 @@ export function useComposerSessionDraft(
     attachments,
     setAttachments,
     invalidatePendingAttachmentStaging,
+    removeComposerAttachment,
     ...attachmentControls
   } = attachmentState;
+
+  // A restored or already queued projection must not be rewritten merely for leaving a session.
+  // 离开会话时无需重写刚恢复或已排队的草稿投影。
+  const recordedDraft = React.useRef<ExpectedComposerDraftStateV1 | null>(null);
+  const persistBeforeLeaving = React.useCallback(() => {
+    const owner = activeOwnerRef.current;
+    const recorded = recordedDraft.current;
+    if (recorded?.draftSlotKey === owner.draftSlotKey && recorded.input === inputRef.current
+      && recorded.attachments === attachmentsRef.current) return;
+    persistDraftOwner(owner, inputRef.current, attachmentsRef.current);
+  }, []);
+
+  // A queued lease operation always waits for its original owner, even after navigation.
+  // 即使会话已切换，排队的租约操作也始终等待原草稿的写入。
+  const flushAttachmentDraft = React.useCallback(async () => {
+    if (options.conversationId) await sessionDraftWriteCoordinatorV1.flush(options.conversationId, true);
+  }, [options.conversationId]);
+
+  /** Detaches the exact UI occurrence and records the new owner snapshot before Core can reclaim its bytes.
+   * 移除精确的界面附件，并在 Core 回收字节前记录所属草稿的新快照。
+   * Returns the remaining attachments, or null if the occurrence was already replaced.
+   * 返回剩余附件，若该附件已被替换则返回 null。
+   */
+  const removeDraftAttachment = React.useCallback((attachment: ComposerAttachmentSummary) => {
+    const remaining = removeComposerAttachment(attachment);
+    if (remaining !== null) {
+      attachmentsRef.current = remaining;
+      persistDraftOwner(activeOwnerRef.current, inputRef.current, remaining);
+      recordedDraft.current = {
+        draftSlotKey: activeOwnerRef.current.draftSlotKey, input: inputRef.current, attachments: remaining,
+      };
+      suppressedUiStateRef.current = recordedDraft.current;
+    }
+    return remaining;
+  }, [removeComposerAttachment]);
 
   /** Applies `replacements` through the existing attachment state and draft persistence effects; returns nothing.
    * 通过既有附件状态及草稿持久化effect应用`replacements`；无返回值。
@@ -316,7 +363,7 @@ export function useComposerSessionDraft(
     // An unresolved read must never save the temporary empty UI over its authoritative draft.
     // 未完成的读取绝不能把临时空界面保存并覆盖权威草稿。
     if (ownerInitializedRef.current && hydratingOwnerKeyRef.current !== previousOwner.draftSlotKey) {
-      persistDraftOwner(previousOwner, inputRef.current, attachmentsRef.current);
+      persistBeforeLeaving();
     }
 
     const nextOwner: ComposerDraftOwnerV1 = {
@@ -325,6 +372,7 @@ export function useComposerSessionDraft(
     };
     invalidatePendingAttachmentStaging();
     activeOwnerRef.current = nextOwner;
+    setRenderedOwnerKey(nextOwner.draftSlotKey);
     ownerInitializedRef.current = true;
     suppressedUiStateRef.current = null;
     const generation = hydrationGenerationRef.current + 1;
@@ -339,6 +387,7 @@ export function useComposerSessionDraft(
         attachments: cloneAttachments(restoredDraft.attachments),
       };
       ownerApplyBlockRef.current = expected;
+      recordedDraft.current = expected;
       inputRef.current = expected.input;
       attachmentsRef.current = expected.attachments;
       setDraftInput(expected.input);
@@ -363,7 +412,7 @@ export function useComposerSessionDraft(
     // 重试同一 owner 的读取；保留草稿不可用期间输入的新内容。
     const hydrate = () => {
       if (hydrationGenerationRef.current !== generation || activeOwnerRef.current.sessionId !== nextOwner.sessionId) return;
-      void sessionDraftClientV1.read(hydratedSessionId).then((restoredDraft) => {
+      void sessionDraftWriteCoordinatorV1.read(hydratedSessionId).then((restoredDraft) => {
         const currentOwner = activeOwnerRef.current;
         if (
           hydrationGenerationRef.current !== generation
@@ -381,6 +430,12 @@ export function useComposerSessionDraft(
         };
         hydratingOwnerKeyRef.current = null;
         ownerApplyBlockRef.current = expected;
+        // Edits made during the read belong to this owner and have not yet reached the writer.
+        // 读取期间的编辑属于当前会话，此时还没有进入写入队列。
+        if (!draftStateMatches(expected, restoredDraft.text, restoredDraft.attachments)) {
+          persistDraftOwner(currentOwner, expected.input, expected.attachments);
+        }
+        recordedDraft.current = expected;
         inputRef.current = expected.input;
         attachmentsRef.current = expected.attachments;
         setDraftInput(expected.input);
@@ -400,7 +455,7 @@ export function useComposerSessionDraft(
       });
     };
     hydrate();
-  }, [draftKey, invalidatePendingAttachmentStaging, options.conversationId, setAttachments, t]);
+  }, [draftKey, invalidatePendingAttachmentStaging, options.conversationId, persistBeforeLeaving, setAttachments, t]);
 
   // persistedAttachmentsRef is the attachment list the last persisted edit carried.
   // persistedAttachmentsRef 是上一次持久化编辑所携带的附件列表。
@@ -432,14 +487,14 @@ export function useComposerSessionDraft(
     const typing = persistedAttachmentsRef.current === attachments;
     persistedAttachmentsRef.current = attachments;
     persistDraftOwner(owner, draftInput, attachments, typing);
+    recordedDraft.current = { draftSlotKey: owner.draftSlotKey, input: draftInput, attachments };
   }, [attachments, draftInput]);
 
   React.useEffect(() => () => {
-    const owner = activeOwnerRef.current;
     if (ownerInitializedRef.current && ownerApplyBlockRef.current === null) {
-      persistDraftOwner(owner, inputRef.current, attachmentsRef.current);
+      persistBeforeLeaving();
     }
-  }, []);
+  }, [persistBeforeLeaving]);
 
   const restoreFailedSubmission = React.useCallback((snapshot: ComposerDraftSubmissionSnapshot) => {
     const currentOwner = activeOwnerRef.current;
@@ -650,11 +705,13 @@ export function useComposerSessionDraft(
 
   return {
     ...attachmentControls,
+    removeComposerAttachment: removeDraftAttachment,
+    flushAttachmentDraft,
     installConvertedAttachments,
     draftSlotKey: draftKey,
-    attachments,
+    attachments: renderedOwnerKey === draftKey ? attachments : noOwnerAttachments,
     invalidatePendingAttachmentStaging,
-    draftInput,
+    draftInput: renderedOwnerKey === draftKey ? draftInput : "",
     setDraftInput,
     clearForSubmission,
     restoreFailedSubmission,

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { toast } from "@/ui-kit/primitives/toast";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -26,6 +27,7 @@ vi.mock("@/service/conversation-actions-service", () => ({
 }));
 // Attachment removal does not exercise translation loading or connect to a workspace.
 // 附件移除不执行翻译加载，也不连接工作区。
+vi.mock("@/ui-kit/primitives/toast", () => ({ toast: { error: vi.fn() } }));
 vi.mock("@/i18n", () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 
 // deferred exposes deterministic completion controls without timers or provider requests.
@@ -67,6 +69,9 @@ let selectFiles: (files: File[]) => void;
 // stageAttachmentBytes is the browser-to-service staging boundary used by generation tests.
 // stageAttachmentBytes 是代际测试使用的浏览器到服务暂存边界。
 const stageAttachmentBytes = vi.fn();
+// Simulate the durable owner acknowledging a committed draft edit before releasing its lease.
+// 模拟持有草稿的服务在释放租约前确认已提交的编辑。
+const flushDraft = vi.fn<() => Promise<void>>();
 // root and host isolate each render tree and are always disposed by afterEach.
 // root 与 host 隔离每棵渲染树，并始终由 afterEach 释放。
 let root: Root;
@@ -121,6 +126,7 @@ function Harness({
     routeSelectionPending: false,
     attachments: state.attachments,
     onConvertedAttachments: installConverted,
+    flushDraft,
   });
   remove = useComposerAttachmentRemoval({
     draftSlotKey: slot,
@@ -150,6 +156,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.resetAllMocks();
   stageAttachmentBytes.mockResolvedValue(null);
+  flushDraft.mockResolvedValue(undefined);
   initial = [asset("asset-a")];
   upload = deferred<ComposerAttachmentPreparationSummary>();
   vi.mocked(cancelConversationSubmission).mockResolvedValue(true);
@@ -255,15 +262,22 @@ describe("composer cancellation with real React effects", () => {
     expect(controller.preparations["asset-a"].error).toBeNull();
   });
 
-  // A failed release acknowledgement keeps the clicked file available for another explicit removal.
-  // 释放确认失败会保留点击文件，允许再次明确移除。
-  it("keeps the local attachment when its removal lease is not confirmed", async () => {
+  // A cleanup retry uses the committed draft even if Core processed the first request.
+  // 即使 Core 已处理首个请求，清理重试也只使用已提交的草稿。
+  it("reports cleanup failure without reattaching a source Core may already have reclaimed", async () => {
     await mount();
     vi.mocked(reconcileComposerAttachmentDraftLease).mockRejectedValueOnce(new Error("lease acknowledgement unavailable"));
-    await act(async () => { await expect(remove(0)).rejects.toThrow("acknowledgement unavailable"); });
-    expect(attachments).toEqual(initial);
     await act(async () => { await remove(0); });
+    expect(toast.error).toHaveBeenCalledOnce();
     expect(attachments).toEqual([]);
+    // Dispatch a real button click through the action supplied to the toast.
+    // 通过提示提供的操作派发一次真实按钮点击。
+    const retry = vi.mocked(toast.error).mock.lastCall?.[1]?.action;
+    expect(retry).toBeDefined();
+    vi.mocked(reconcileComposerAttachmentDraftLease).mockClear();
+    await act(async () => root.render(<><Harness /><button onClick={retry!.onClick} /></>));
+    await act(async () => { host.querySelector("button")!.click(); });
+    expect(reconcileComposerAttachmentDraftLease).toHaveBeenLastCalledWith("project-a", null, "draft-a", []);
   });
 
   // Switching the rendered model cannot discard a failed cancellation or start competing work.
@@ -415,19 +429,19 @@ describe("composer cancellation with real React effects", () => {
     expect(vi.mocked(reconcileComposerAttachmentDraftLease).mock.calls.every((call) => call[3].length > 0)).toBe(true);
   });
 
-  // A set replacement during the lease RPC restores the new exact set and discards the stale click.
-  // 租约 RPC 期间替换集合会恢复新的精确集合并丢弃陈旧点击。
-  it("restores the current lease after a concurrent replacement", async () => {
+  // An addition during release must not reacquire the source just removed by Core.
+  // 释放期间新增附件不得重新申请 Core 刚移除的来源。
+  it("keeps newly added items without reacquiring a removed source after an acknowledgement", async () => {
     await mount();
     const lease = deferred<boolean>();
     const added = asset("asset-b");
-    vi.mocked(reconcileComposerAttachmentDraftLease).mockReturnValueOnce(lease.promise);
+    vi.mocked(reconcileComposerAttachmentDraftLease).mockClear().mockReturnValueOnce(lease.promise);
     let removing!: Promise<void>;
     await act(async () => { removing = remove(0); });
     await act(async () => { replace((current) => [...current, added]); });
     await act(async () => { lease.resolve(true); await removing; });
-    expect(attachments).toEqual([...initial, added]);
-    expect(reconcileComposerAttachmentDraftLease).toHaveBeenLastCalledWith("project-a", null, "draft-a", attachments);
+    expect(attachments).toEqual([added]);
+    expect(vi.mocked(reconcileComposerAttachmentDraftLease).mock.calls.map((call) => call[3])).toEqual([[], [added]]);
   });
 
   // Owner changes do not authorize the old cancellation to mutate the newly rendered draft.

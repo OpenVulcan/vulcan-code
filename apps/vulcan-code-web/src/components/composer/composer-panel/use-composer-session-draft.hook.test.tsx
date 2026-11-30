@@ -2,6 +2,9 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { reconcileComposerAttachmentDraftLease } from "@/service/conversation-actions-service";
+import { useComposerAttachmentRemoval } from "./use-composer-attachment-removal";
+import { useComposerAttachmentPreparation } from "./use-composer-attachment-preparation";
 import { toast } from "@/ui-kit/primitives/toast";
 import { useComposerSessionDraft, type UseComposerSessionDraftState } from "./use-composer-session-draft";
 import { useComposerSendController, type ComposerSendController } from "./use-composer-send-controller";
@@ -26,6 +29,7 @@ vi.mock("@/ui-kit/primitives/toast", () => ({ toast: { error: vi.fn(), info: vi.
 // 事务测试不使用文件，因此不会创建图片预览。
 vi.mock("@/service/conversation-actions-service", () => ({
   stageComposerAttachmentPreviewBytes: vi.fn(),
+  reconcileComposerAttachmentDraftLease: vi.fn(),
 }));
 
 /** Deferred exposes one externally controlled durable acknowledgement.
@@ -109,6 +113,29 @@ function Harness({ sessionId = "session-order", beforeSubmit }: { sessionId?: st
   return null;
 }
 
+// The screenshot fixture uses the same draft, preparation and removal hooks as the full composer.
+// 截图夹具使用与完整输入框相同的草稿、准备和删除 Hook。
+let removeImage: (index: number) => Promise<void>;
+
+/** Mounts a materialized draft for sessionId with lease synchronization and no provider planning.
+ * 为 sessionId 挂载已物化草稿及租约同步，测试期间不运行供应商规划。
+ */
+function ScreenshotDraft({ sessionId }: { sessionId: string }) {
+  controller = useComposerSessionDraft({
+    conversationId: sessionId, projectId: "project-images", attachmentCapabilities: [], onStageAttachmentBytes: stage,
+  });
+  const preparation = useComposerAttachmentPreparation({
+    conversationId: sessionId, projectId: "project-images", draftSlotKey: controller.draftSlotKey,
+    modelSelection: null, routePlanningRevision: "", routeSelectionPending: false, attachments: controller.attachments,
+    onConvertedAttachments: controller.installConvertedAttachments, flushDraft: controller.flushAttachmentDraft,
+  });
+  removeImage = useComposerAttachmentRemoval({
+    draftSlotKey: controller.draftSlotKey, attachments: controller.attachments, preparation,
+    remove: controller.removeComposerAttachment,
+  });
+  return null;
+}
+
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.resetAllMocks();
@@ -127,6 +154,69 @@ beforeEach(() => {
 });
 
 describe("composer send preflight ownership", () => {
+  // Switching to another owner must never publish the previous owner's screenshots under the new lease.
+  // 切换会话时绝不可将旧会话的截图写入新会话的租约。
+  it("projects only the selected owner's attachments throughout a session switch", async () => {
+    // Give each durable draft a distinct staged image and preserve draft writes.
+    // 给每份持久草稿分配独立的暂存截图并确认草稿写入。
+    draftRpc.read.mockImplementation(async (sessionId: string) => ({
+      sessionId, text: sessionId, attachments: [{ assetId: sessionId, kind: "image", fileName: "shot.png", localPath: "/shot.png", mimeType: "image/png" }],
+    }));
+    draftRpc.write.mockImplementation(async (sessionId: string, text: string, attachments: ComposerAttachmentSummary[]) => ({ sessionId, text, attachments }));
+    vi.mocked(reconcileComposerAttachmentDraftLease).mockResolvedValue(true);
+    await act(async () => root.render(<ScreenshotDraft sessionId="image-a" />));
+    await act(async () => root.render(<ScreenshotDraft sessionId="image-b" />));
+    expect(controller.attachments.map(image => image.assetId)).toEqual(["image-b"]);
+    expect(vi.mocked(reconcileComposerAttachmentDraftLease).mock.calls.map(([, owner, , images]) => (
+      [owner, images.map(image => image.assetId)]
+    ))).toEqual([["image-a", ["image-a"]], ["image-b", ["image-b"]]]);
+  });
+
+  // A historical screenshot can have a project preview while its staged source is already gone.
+  // 历史截图可以仍有项目预览，但暂存来源已经消失。
+  it("removes an unindexed screenshot and can switch back while its draft write is outstanding", async () => {
+    // Keep the old durable response visible to detect any stale read before acknowledgement.
+    // 确认前一直保留旧的持久响应，以检测过早读取导致的恢复。
+    const acknowledgement = deferred<void>();
+    const oldImage: ComposerAttachmentSummary = { assetId: "missing", kind: "image", fileName: "shot.png", localPath: "/preview", mimeType: "image/png" };
+    const otherImage = { ...oldImage, assetId: "other" };
+    const drafts = new Map<string, SessionDraftV1>([
+      ["old-shot", { sessionId: "old-shot", text: "keep this prompt", attachments: [oldImage] }],
+      ["other-shot", { sessionId: "other-shot", text: "other prompt", attachments: [otherImage] }],
+    ]);
+    draftRpc.read.mockImplementation(async (id: string) => drafts.get(id));
+    draftRpc.write.mockImplementation(async (id: string, text: string, images: ComposerAttachmentSummary[]) => {
+      if (id === "old-shot") await acknowledgement.promise;
+      const saved = { sessionId: id, text, attachments: images };
+      drafts.set(id, saved);
+      return saved;
+    });
+    vi.mocked(reconcileComposerAttachmentDraftLease).mockImplementation(async (_project, _owner, _slot, images) => {
+      if (images.some(image => image.assetId === oldImage.assetId)) throw new Error("Missing managed asset");
+      return true;
+    });
+    await act(async () => root.render(<ScreenshotDraft sessionId="old-shot" />));
+    expect(controller.attachments).toEqual([oldImage]);
+    await act(async () => root.render(<ScreenshotDraft sessionId="other-shot" />));
+    await act(async () => root.render(<ScreenshotDraft sessionId="old-shot" />));
+    expect(draftRpc.write).not.toHaveBeenCalled();
+    vi.mocked(reconcileComposerAttachmentDraftLease).mockClear();
+    let removal!: Promise<void>;
+    await act(async () => { removal = removeImage(0); });
+    expect(controller.attachments).toEqual([]);
+    await act(async () => root.render(<ScreenshotDraft sessionId="other-shot" />));
+    expect(reconcileComposerAttachmentDraftLease).toHaveBeenCalledWith("project-images", "other-shot", "conversation:other-shot", [otherImage]);
+    await act(async () => root.render(<ScreenshotDraft sessionId="old-shot" />));
+    expect(controller.attachments).toEqual([]);
+    expect(controller.draftInput).toBe("keep this prompt");
+    expect(reconcileComposerAttachmentDraftLease).not.toHaveBeenCalledWith("project-images", "old-shot", "conversation:old-shot", []);
+    await act(async () => { acknowledgement.resolve(); await removal; });
+    expect(reconcileComposerAttachmentDraftLease).toHaveBeenCalledWith("project-images", "old-shot", "conversation:old-shot", []);
+    expect(drafts.get("old-shot")?.attachments).toEqual([]);
+    expect(drafts.get("other-shot")?.attachments).toEqual([otherImage]);
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
   // Converted assets must persist through the real draft writer while unrelated text and attachments survive.
   // 转换资产必须通过真实草稿写入器持久化，同时保留无关文本和附件。
   it("persists an exact converted attachment replacement without overwriting newer draft content", async () => {
