@@ -20,6 +20,10 @@ impl SessionDocument {
             });
         }
         Ok(ManualContextMaintenanceSource {
+            completed_turns_end: match self.active_turn().filter(|turn| !turn.closed) {
+                Some(turn) => turn.start_seq,
+                None => Seq::try_new(self.metadata.id_frontier.next_seq)?,
+            },
             metadata: self.metadata.clone(),
             runtime_lock: self.runtime_lock.clone(),
             event_revisions: self

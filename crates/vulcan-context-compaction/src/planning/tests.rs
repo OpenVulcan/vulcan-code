@@ -27,6 +27,90 @@ fn image_compaction_can_retain_the_entire_text_tail() {
     assert_eq!(plan.tail_selection.retained_message_ids, ["new-image"]);
 }
 
+/// Keeps the current tool exchange together when the only history belongs to the still-open turn.
+/// 当历史全部属于尚未闭合的回合时，保证当前工具调用与结果一起保留。
+#[test]
+fn session_compaction_retains_the_current_tool_exchange() {
+    // Two API rounds below the nominal tail window are enough to retire the older round.
+    // 即使没有达到常规近期保留轮数，两个 API 执行段也足以总结较早的一段。
+    let messages = [
+        test_context_message(
+            "first",
+            SessionMessageKind::Assistant,
+            SessionMessageRecordKind::AssistantOutput,
+            "done",
+        ),
+        test_context_message(
+            "call",
+            SessionMessageKind::Assistant,
+            SessionMessageRecordKind::ToolCallOutput,
+            "read",
+        ),
+        test_tool_result_message("result", "contents"),
+    ];
+    let plan = plan_session_context_compaction(
+        CompactionPlanInput {
+            session_label: "active-tools",
+            messages: &messages,
+            all_messages: &messages,
+            context_start_message_id: None,
+            source_until_message_id: None,
+            policy: Default::default(),
+        },
+        None,
+    )
+    .expect("an earlier API round is available");
+    assert_eq!(plan.source_until_message_id.as_deref(), Some("first"));
+    assert_eq!(plan.tail_selection.retained_message_ids, ["call", "result"]);
+}
+
+/// Verifies the explicit closed-turn cutoff with histories shorter and longer than the normal tail.
+/// 验证历史短于或长于常规保留窗口时，显式的已闭合回合切点均有效。
+#[test]
+fn economy_boundary_preserves_new_user_after_one_or_many_replies() {
+    for count in [1, vulcan_context::CONTEXT_COMPACTION_MAX_TAIL_SEGMENTS + 1] {
+        // Recreate the customer sequence with a pending user input after the last short reply.
+        // 复现客户操作顺序，在最后一条简短答复之后追加待处理的新输入。
+        let mut messages = Vec::new();
+        for turn in 0..count {
+            messages.push(test_context_message(
+                &format!("u-{turn}"),
+                SessionMessageKind::User,
+                SessionMessageRecordKind::Transcript,
+                "question",
+            ));
+            messages.push(test_context_message(
+                &format!("a-{turn}"),
+                SessionMessageKind::Assistant,
+                SessionMessageRecordKind::AssistantOutput,
+                "OK",
+            ));
+        }
+        let last_reply = messages.last().unwrap().id.clone();
+        messages.push(test_context_message(
+            "pending",
+            SessionMessageKind::User,
+            SessionMessageRecordKind::Transcript,
+            "new task",
+        ));
+        let plan = plan_session_context_compaction(
+            CompactionPlanInput {
+                session_label: "economy-switch",
+                messages: &messages,
+                all_messages: &messages,
+                context_start_message_id: None,
+                source_until_message_id: Some(&last_reply),
+                policy: Default::default(),
+            },
+            Some(&last_reply),
+        )
+        .expect("closed history can be summarized before a pending user");
+        assert_eq!(plan.source_messages.len(), count * 2);
+        assert_eq!(plan.tail_selection.retained_message_ids, ["pending"]);
+        assert_eq!(plan.tail_selection.retained_segment_count, 1);
+    }
+}
+
 /// Returns whether text contains CJK characters.
 /// 返回文本是否包含 CJK 字符。
 fn contains_cjk_text(text: &str) -> bool {

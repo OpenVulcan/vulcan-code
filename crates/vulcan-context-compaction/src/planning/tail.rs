@@ -116,23 +116,34 @@ pub(super) fn tail_selection_for_explicit_start(
     start_index: usize,
     policy: ContextCompactionPolicy,
 ) -> Option<CompactionTailSelection> {
-    if start_index >= messages.len() {
-        return Some(CompactionTailSelection {
-            start_index,
-            report: empty_tail_selection_report(policy),
-        });
+    if start_index != messages.len()
+        && !session_api_round_segments(messages)
+            .iter()
+            .any(|segment| segment.start == start_index)
+    {
+        return None;
     }
-    let segments = session_api_round_segments(messages);
-    let first_segment_position = segments
-        .iter()
-        .position(|segment| segment.start == start_index)?;
+    Some(tail_selection_at_boundary(messages, start_index, policy))
+}
+
+/// Measures the exact suffix of `messages` at a proven turn or API boundary using the frozen `policy`.
+/// 使用冻结的 `policy` 度量 `messages` 在已验证回合或 API 边界之后的完整后缀。
+pub(super) fn tail_selection_at_boundary(
+    messages: &[SessionMessageEntry],
+    start_index: usize,
+    policy: ContextCompactionPolicy,
+) -> CompactionTailSelection {
+    // Segment the suffix itself so a pending user input remains attached to its own first API round.
+    // 从后缀自身划分执行段，确保待回答的用户输入仍属于它自己的首轮 API 请求。
+    let suffix = &messages[start_index..];
+    let segments = session_api_round_segments(suffix);
     let mut retained_tokens = 0usize;
     let mut previewed_tool_output_count = 0usize;
     let mut omitted_tool_output_token_estimate = 0usize;
-    for (position, segment) in segments[first_segment_position..].iter().enumerate() {
-        let is_newest_segment = first_segment_position + position + 1 == segments.len();
+    for (position, segment) in segments.iter().enumerate() {
+        let is_newest_segment = position + 1 == segments.len();
         let projection =
-            projected_segment_for_tail(&messages[segment.start..segment.end], is_newest_segment);
+            projected_segment_for_tail(&suffix[segment.start..segment.end], is_newest_segment);
         retained_tokens =
             retained_tokens.saturating_add(estimated_session_tail_tokens(&projection.messages));
         previewed_tool_output_count =
@@ -140,31 +151,27 @@ pub(super) fn tail_selection_for_explicit_start(
         omitted_tool_output_token_estimate = omitted_tool_output_token_estimate
             .saturating_add(projection.omitted_tool_output_token_estimate);
     }
-    let retained_segment_count = segments.len().saturating_sub(first_segment_position);
-    Some(CompactionTailSelection {
+    CompactionTailSelection {
         start_index,
         report: CompactionTailSelectionReport {
             context_limit: policy.tail_context_limit,
             policy_source: policy.tail_policy_source,
             nominal_token_budget: policy.preserve_recent_tokens,
             segment_limit: policy.tail_turns,
-            retained_segment_count,
-            retained_message_ids: messages[start_index..]
-                .iter()
-                .map(|message| message.id.clone())
-                .collect(),
+            retained_segment_count: segments.len(),
+            retained_message_ids: suffix.iter().map(|message| message.id.clone()).collect(),
             retained_token_estimate: retained_tokens,
             previewed_tool_output_count,
             omitted_tool_output_token_estimate,
             newest_segment_exceeds_nominal_budget: segments
                 .last()
                 .map(|segment| {
-                    estimated_session_tail_tokens(&messages[segment.start..segment.end])
+                    estimated_session_tail_tokens(&suffix[segment.start..segment.end])
                         > policy.preserve_recent_tokens
                 })
                 .unwrap_or(false),
         },
-    })
+    }
 }
 
 /// Resolves the inclusive start index of the adaptive retained suffix.

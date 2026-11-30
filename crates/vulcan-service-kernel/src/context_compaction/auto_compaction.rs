@@ -325,7 +325,11 @@ async fn maybe_auto_compact_webui_session_with_mode(
         state,
         session_id,
         prepared_policy,
-        "Automatic context compaction found no history context to compact; this request was stopped to avoid a budget overflow.",
+        if initialization.is_some() {
+            "Economy mode could not find history before the current user turn to summarize."
+        } else {
+            "The request requires context compaction, but there is no history that can be summarized while preserving the pending input and its active API round."
+        },
         mode == AutoCompactionMode::ImageBudget,
         initialization.map(|(_, start, _)| start),
     ) {
@@ -725,7 +729,7 @@ pub(crate) fn webui_context_compaction_plan_from_v1(
 
 /// Captures the durable planning source and optionally permits an image-only retirement boundary.
 /// 捕获可靠规划来源，并可允许仅退役图片的边界。
-fn capture_webui_context_compaction_plan(
+pub(super) fn capture_webui_context_compaction_plan(
     state: &SharedServiceBridgeState,
     session_id: SessionId,
     policy: ContextCompactionPolicy,
@@ -783,7 +787,7 @@ pub(crate) fn plan_manual_webui_context_compaction(
         state,
         session_id,
         target.context_compaction_policy,
-        "Nothing to compact yet: the whole history still fits in the recent turns that compaction keeps verbatim.",
+        "No completed history is available to compact while preserving the current input.",
         (snapshot, source),
         false,
         None,
@@ -828,46 +832,66 @@ fn plan_webui_context_compaction(
     if full_session_messages.is_empty() {
         return Err(empty_error.to_string());
     }
-    // Summarize history through the last message before this root input.
-    // 只总结本次根输入之前的历史，当前输入及附件仍在保留尾部。
-    let source_until = economy_start
-        .map(|start| {
-            projected_messages
-                .iter()
-                .rev()
-                .find(|(_, seq, _)| *seq < start)
-                .map(|(message, _, _)| message.id.as_str())
-                .ok_or_else(|| "Economy initialization has no prior projected history.".to_owned())
-        })
-        .transpose()?;
+    // Use the turn cursor captured with this projection so concurrent starts cannot move the cut.
+    // 使用与投影同时冻结的回合游标，防止并发启动新回合改变切点。
+    let boundary = source.completed_turns_end();
+    if economy_start.is_some_and(|start| start != boundary) {
+        return Err(String::from(
+            "The active turn changed during economy initialization.",
+        ));
+    }
+    // Only contiguous, fully closed items belong to the old turn. An existing summary alone adds no new history.
+    // 仅连续且完整落在边界之前的投影项属于旧回合。仅剩既有摘要时没有新增历史可压缩。
+    let closed_count = projected_messages
+        .iter()
+        .take_while(|(_, _, index)| snapshot.sourced_items[*index].source_to_seq < boundary)
+        .count();
+    let summary_only = closed_count == 1
+        && snapshot
+            .compaction_frontier_seq
+            .is_some_and(|seq| seq < boundary);
+    let completed_through = closed_count
+        .checked_sub(1)
+        .filter(|_| economy_start.is_some() || !summary_only)
+        .map(|index| full_session_messages[index].id.as_str());
+    if economy_start.is_some() && completed_through.is_none() {
+        return Err(empty_error.to_owned());
+    }
     let input = CompactionPlanInput {
         session_label: &session_id.to_string(),
         messages: &full_session_messages,
         all_messages: &full_session_messages,
         context_start_message_id: None,
-        source_until_message_id: source_until,
+        source_until_message_id: economy_start.and(completed_through),
         policy,
     };
     let plan = if retain_text_for_images {
         vulcan_context_compaction::plan_conversation_image_compaction(input)
     } else {
-        plan_context_compaction(input)
+        vulcan_context_compaction::plan_session_context_compaction(input, completed_through)
     }
     .ok_or_else(|| empty_error.to_string())?;
-    let retained_message_id = plan
-        .tail_selection
-        .retained_message_ids
-        .first()
-        .ok_or_else(|| String::from("V1 compaction plan has no retained tail boundary"))?;
-    let retained_from_seq = projected_messages
-        .iter()
-        .find(|(message, _, _)| message.id == *retained_message_id)
-        .map(|(_, source_seq, _)| *source_seq)
-        .ok_or_else(|| {
-            format!(
-                "V1 compaction retained message `{retained_message_id}` has no durable source seq"
-            )
-        })?;
+    // A summary of all closed history replays from the open root or the first future event of an idle session.
+    // 整段已闭合历史被总结后，从当前开放回合起点或空闲会话的下一事件开始回放。
+    let retained_from_seq = if !retain_text_for_images
+        && plan.source_until_message_id.as_deref() == completed_through
+        && completed_through.is_some()
+    {
+        boundary
+    } else {
+        let retained_id = plan
+            .tail_selection
+            .retained_message_ids
+            .first()
+            .ok_or("V1 compaction has neither a retained message nor a closed-turn boundary")?;
+        projected_messages
+            .iter()
+            .find(|(message, _, _)| message.id == *retained_id)
+            .map(|(_, seq, _)| *seq)
+            .ok_or_else(|| {
+                format!("V1 compaction retained message `{retained_id}` has no durable source seq")
+            })?
+    };
     let full_context_state =
         vulcan_context::conversation_state_from_session_messages(if economy_start.is_some() {
             &plan.source_messages

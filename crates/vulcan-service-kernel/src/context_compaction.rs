@@ -21,7 +21,7 @@ use vulcan_agent_runtime::{
     provider_config::ReasoningEffortLevel,
 };
 use vulcan_context::{ContextBudgetSnapshot, ContextCompactionPolicy, append_record_body_delta};
-use vulcan_context_compaction::{CompactionPlan, CompactionPlanInput, plan_context_compaction};
+use vulcan_context_compaction::{CompactionPlan, CompactionPlanInput};
 use vulcan_service_api::{ServiceEvent, ServiceEventEmitter, WorkbenchDeltaEnvelope};
 use vulcan_session_core::{
     TurnTerminalStatus,

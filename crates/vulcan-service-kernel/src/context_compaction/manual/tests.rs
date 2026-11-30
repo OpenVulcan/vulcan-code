@@ -11,6 +11,7 @@ use vulcan_session_core::{
 };
 
 mod borrowed;
+mod short_history;
 
 /// Runs both manual owners through physical dispatch and summary commit after the old account is removed.
 /// 旧账号删除后，验证两种手动所有者均通过物理分派及摘要提交。
@@ -47,42 +48,8 @@ async fn verify_manual_compaction_replacement(borrowed: bool) {
         "<summary>Retain the prior review and all outstanding tasks.</summary>",
     )
     .await;
-    // Install a fixture credential and the pinned HTTP client on the real provider runtime.
-    // 将夹具凭据及固定 HTTP 客户端安装到真实供应商运行时。
-    let mut bridge = crate::tests::test_support::test_agent_runtime_bridge();
-    bridge.public_ai_runtime = Arc::new(
-        vulcan_provider_adapters::PublicAiRuntime::first_batch_with_http_client_for_testing(
-            Arc::new(https::Secrets),
-            server.http.clone(),
-        )
-        .unwrap(),
-    );
-    // The replacement is the only configured connection in this fixture.
-    // 替换账号是本夹具唯一配置的连接。
-    let mut configuration = bridge.public_ai_runtime.configuration_snapshot().unwrap();
-    configuration
-        .connection_graph
-        .add_connection(
-            &bridge.public_ai_runtime.providers().unwrap(),
-            vulcan_provider_adapters::CredentialConnection {
-                id: "replacement-account".into(),
-                provider_id: "opencode-go".into(),
-                service_entry_id: "go-api".into(),
-                credential_profile_id: "api-key".into(),
-                credential_mode: vulcan_provider_adapters::CredentialMode::Token,
-                credential_id: "replacement-credential".into(),
-                display_name: "Replacement account".into(),
-                secret_reference: "compaction-test-secret".into(),
-                management_secret_reference: None,
-                service_origin_override: None,
-            },
-        )
-        .unwrap();
-    configuration.set_model_enabled("opencode-go", "deepseek-v4.1-flash", true);
-    bridge
-        .public_ai_runtime
-        .replace_configuration(configuration)
-        .unwrap();
+    let bridge = compaction_runtime_for_server(&server);
+
     // Persist the former model through ordinary root admission as it was saved before removal.
     // 经普通根输入准入持久化删除前保存的旧模型。
     handle
@@ -234,13 +201,74 @@ async fn verify_manual_compaction_replacement(borrowed: bool) {
             Some("replacement-account"),
         );
     }
+    if !borrowed {
+        // A physical summary must survive replay without sending the original one-line answer again.
+        // 物理压缩摘要必须在回放中可见，且原先的一行答复不再发送。
+        let replay = handle
+            .capture_context_compaction_planning_snapshot()
+            .unwrap();
+        assert!(
+            replay.items.iter().any(|item| matches!(item,
+            ProjectedItem::AssistantText { text, .. } if text.contains("Retain the prior review")))
+        );
+        assert!(!replay.items.iter().any(|item| matches!(item,
+            ProjectedItem::AssistantText { text, .. } if text == "Original review evidence and work items.")));
+        assert!(
+            plan_manual_webui_context_compaction(&state, &bridge, handle.session_id()).is_err()
+        );
+    }
     server.shutdown().await;
+}
+
+/// Builds a test runtime whose selected account sends real HTTP requests to the local `server`.
+/// 构建测试运行时，让选中的账号通过真实 HTTP 请求访问本地 `server`。
+fn compaction_runtime_for_server(
+    server: &crate::agent_collaboration::compaction_test_https::Server,
+) -> AgentRuntimeBridge {
+    use crate::agent_collaboration::compaction_test_https as https;
+    // Install a fixture credential and the pinned HTTP client on the real provider runtime.
+    // 将夹具凭据及固定 HTTP 客户端安装到真实供应商运行时。
+    let mut bridge = crate::tests::test_support::test_agent_runtime_bridge();
+    bridge.public_ai_runtime = Arc::new(
+        vulcan_provider_adapters::PublicAiRuntime::first_batch_with_http_client_for_testing(
+            Arc::new(https::Secrets),
+            server.http.clone(),
+        )
+        .unwrap(),
+    );
+    // The replacement is the only configured connection in this fixture.
+    // 替换账号是本夹具唯一配置的连接。
+    let mut configuration = bridge.public_ai_runtime.configuration_snapshot().unwrap();
+    configuration
+        .connection_graph
+        .add_connection(
+            &bridge.public_ai_runtime.providers().unwrap(),
+            vulcan_provider_adapters::CredentialConnection {
+                id: "replacement-account".into(),
+                provider_id: "opencode-go".into(),
+                service_entry_id: "go-api".into(),
+                credential_profile_id: "api-key".into(),
+                credential_mode: vulcan_provider_adapters::CredentialMode::Token,
+                credential_id: "replacement-credential".into(),
+                display_name: "Replacement account".into(),
+                secret_reference: "compaction-test-secret".into(),
+                management_secret_reference: None,
+                service_origin_override: None,
+            },
+        )
+        .unwrap();
+    configuration.set_model_enabled("opencode-go", "deepseek-v4.1-flash", true);
+    bridge
+        .public_ai_runtime
+        .replace_configuration(configuration)
+        .unwrap();
+    bridge
 }
 
 /// Seeds replayable history on the removed route using `handle`; leaves the business open when `borrowed`.
 /// 使用 `handle` 在已删除路由上播种可重放历史，`borrowed` 时保留开放业务。
-/// Returns after publishing enough real API segments for the production planner to compact.
-/// 发布足够的真实 API 执行段供生产规划器压缩后返回。
+/// Publishes one short reply when the turn closes and multiple API segments for the borrowed case.
+/// 已闭合回合只发布一条简短回复，借用回合的用例发布多个 API 执行段。
 fn seed_manual_replacement_history(handle: &SessionHandle, borrowed: bool) {
     use vulcan_session_core::v1::{
         context::{
@@ -273,9 +301,13 @@ fn seed_manual_replacement_history(handle: &SessionHandle, borrowed: bool) {
         thinking_level: Some("high".into()),
         ..ApiRequestSnapshot::new("anthropic", "claude-opus-5-5")
     };
-    // Exceed the real retained segment ceiling without hardcoding that policy.
-    // 超过真实保留执行段上限，不硬编码该策略。
-    let rounds = vulcan_context::CONTEXT_COMPACTION_MAX_TAIL_SEGMENTS + 1;
+    // A closed turn needs only one reply. The borrowed case also exercises ordinary adaptive retention.
+    // 已闭合回合只需一条回复。借用回合的用例同时覆盖常规的自适应保留策略。
+    let rounds = if borrowed {
+        vulcan_context::CONTEXT_COMPACTION_MAX_TAIL_SEGMENTS + 1
+    } else {
+        1
+    };
     handle.mutate_durable(
         SessionMutationAdmission::ExistingTurn,
         SessionFlushReason::MetadataChanged,

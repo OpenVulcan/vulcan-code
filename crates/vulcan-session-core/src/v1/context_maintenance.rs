@@ -15,6 +15,9 @@ use serde::{Deserialize, Serialize};
 /// 全部执行状态与事件修订保持精确，同时允许仅输入框草稿的编辑。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManualContextMaintenanceSource {
+    /// First event outside the closed turns in this frozen document, even after a cold reload.
+    /// 此冻结文档中已闭合回合之后的首个事件序号，冷加载后仍具有相同含义。
+    pub(crate) completed_turns_end: Seq,
     /// The full metadata source prevents unrelated control or configuration changes from being ignored.
     /// 完整元数据来源防止忽略其他控制或配置变化。
     pub(crate) metadata: super::config::MetadataDocument,
@@ -27,6 +30,12 @@ pub struct ManualContextMaintenanceSource {
 }
 
 impl ManualContextMaintenanceSource {
+    /// Returns the exclusive event boundary of all closed turns at the frozen source revision.
+    /// 返回来源冻结时全部已闭合回合的排他事件边界。
+    pub fn completed_turns_end(&self) -> Seq {
+        self.completed_turns_end
+    }
+
     /// Returns the session settings captured with this exact summary source.
     /// 返回与本次摘要来源一同捕获的会话设置。
     pub fn session_config(&self) -> &super::config::SessionConfig {
