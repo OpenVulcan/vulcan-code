@@ -358,6 +358,16 @@ fn alibaba_qwen4_max_formal_token_plan_resolves_and_encodes_official_efforts() {
     // 每条受支持的协议都必须将正式版模型 ID 写入请求。
     let mut request = minimal_request();
     request.model_id = String::from("qwen4-max");
+    // The indexed core catalog owns the input limit that each Token Plan route inherits.
+    // 索引固定的核心清单是各 Token Plan 路由继承的输入上限的权威来源。
+    let input_limit = crate::provider_manifest::bundled_core_model_catalog()
+        .expect("the bundled core catalog must load")
+        .get(&request.model_id)
+        .expect("Qwen4 Max must have a core catalog entry")
+        .capabilities
+        .context_limit
+        .flatten()
+        .expect("Qwen4 Max must declare its input limit");
 
     for entry_id in [
         "token-plan-personal-cn",
@@ -389,7 +399,7 @@ fn alibaba_qwen4_max_formal_token_plan_resolves_and_encodes_official_efforts() {
             assert!(crate::discovery::apply_manifest_model_rule(
                 manifest, entry_id, None, protocol, &mut model,
             ));
-            assert_eq!(model.capabilities.context_limit, Some(1_000_000));
+            assert_eq!(model.capabilities.context_limit, Some(input_limit));
             assert_eq!(model.capabilities.output_limit, Some(262_144));
             assert_eq!(
                 model.capabilities.reasoning_efforts,
