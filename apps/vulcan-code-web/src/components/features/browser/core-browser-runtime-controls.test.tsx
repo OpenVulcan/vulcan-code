@@ -78,3 +78,18 @@ it("distinguishes a recorded browser from an omitted optional component", async 
   expect(button(readLocaleMessage("zh-CN", "browser.repairComponent"))).toBeUndefined();
   expect(installCoreBrowserRuntime).not.toHaveBeenCalled();
 });
+
+// Check the two signed maintenance operations separately through their rendered controls.
+// 通过实际渲染的控件分别验证签名补装与全新重装操作。
+it("installs an omitted component and can request a clean reinstall once installed", async () => {
+  status.componentInstalled = false;
+  status.diagnostic = null;
+  vi.mocked(installCoreBrowserRuntime).mockResolvedValue({ taskId: "browser", state: "running", error: null });
+  await act(async () => root.render(<CoreBrowserRuntimeControls />));
+  await act(async () => button(readLocaleMessage("zh-CN", "browser.installComponent")).click());
+  expect(installCoreBrowserRuntime).toHaveBeenCalledWith(false);
+  status = { ...status, ready: true, componentInstalled: true, installation: null };
+  await act(async () => button(readLocaleMessage("zh-CN", "browser.refreshStatus")).click());
+  await act(async () => button(readLocaleMessage("zh-CN", "browser.reinstallComponent")).click());
+  expect(installCoreBrowserRuntime).toHaveBeenCalledWith(true);
+});

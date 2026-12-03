@@ -319,6 +319,9 @@ struct Setup {
     /// The original options saved while editing an installed copy.
     /// 编辑现有安装期间保留的原始选项。
     before_edit: Option<InstallOptions>,
+    /// Records an already installed browser so an edit can add it without offering removal.
+    /// 记录已有浏览器，修改安装选项时允许补装并避免误导用户卸载组件。
+    browser_already_installed: bool,
     /// Editable installation directory.
     /// 可编辑的安装目录。
     directory: String,
@@ -556,6 +559,7 @@ impl Setup {
             console_image,
             options,
             before_edit: None,
+            browser_already_installed: false,
             directory,
             purge,
             initial,
@@ -914,6 +918,10 @@ impl Setup {
                 self.options.service = Some(choices.service);
                 self.options.linger = Some(choices.linger);
                 self.options.channel = Some(choices.channel);
+                self.browser_already_installed = choices
+                    .with
+                    .iter()
+                    .any(|name| name.as_str() == crate::args::BROWSER_COMPONENT);
                 self.options.with = choices.with;
             }
             Err(error) => self.warnings.push(error),

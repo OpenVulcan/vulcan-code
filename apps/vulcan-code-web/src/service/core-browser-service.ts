@@ -52,8 +52,8 @@ export interface CoreBrowserInstallTask {
 
 // installCoreBrowserRuntime starts explicit recovery; returns the Core-owned task immediately.
 // installCoreBrowserRuntime 启动显式恢复；立即返回 Core 持有的任务。
-export function installCoreBrowserRuntime(): Promise<CoreBrowserInstallTask> {
-  return serviceClient.request<CoreBrowserInstallTask>("browser.runtime.install", {});
+export function installCoreBrowserRuntime(reinstall = false): Promise<CoreBrowserInstallTask> {
+  return serviceClient.request<CoreBrowserInstallTask>(reinstall ? "browser.runtime.reinstall" : "browser.runtime.install", {});
 }
 
 // getCoreBrowserRuntimeStatus reads Core-wide browser component readiness without a conversation.

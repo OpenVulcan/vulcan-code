@@ -58,6 +58,9 @@ pub(super) struct BrowserRuntimeMaintenance {
     /// Recorded component choice supplied by the updater when it detects the installed layout.
     /// 更新器识别安装布局后提供的组件选择记录。
     component_installed: Option<bool>,
+    /// Release updater that can fetch a fresh browser package and owns the installation record.
+    /// 可重新下载浏览器包并管理安装记录的发行更新器。
+    release_updater: Option<vulcan_app_update::AppUpdater>,
     /// Read-only resolver discovers completed installation after a Core restart.
     /// 只读解析器在 Core 重启后发现已完成的安装。
     inspector: Option<BrowserRuntimeInstaller>,
@@ -99,11 +102,16 @@ impl BrowserManager {
             .lock()
             .map_err(|_| "browser runtime maintenance lock poisoned")?;
         maintenance.component_installed = updater.browser_component_installed();
-        if maintenance.component_installed == Some(true)
+        if maintenance.component_installed.is_some()
             && let Some(inspect) = maintenance.inspector.clone()
         {
+            maintenance.release_updater = Some(updater.clone());
             maintenance.installer = Some(Arc::new(move || {
-                updater.repair_installed_browser()?;
+                match updater.browser_component_installed() {
+                    Some(true) => updater.repair_installed_browser()?,
+                    Some(false) => updater.install_browser()?,
+                    None => return Err("The browser installation record is unavailable.".into()),
+                }
                 inspect()
             }));
         }
@@ -167,7 +175,10 @@ impl BrowserManager {
 
     /// Starts or joins an explicit install attempt; returns immediately with its stable task ID.
     /// 启动或加入显式安装尝试；立即返回稳定任务标识。
-    pub fn start_runtime_installation(&self) -> Result<BrowserRuntimeInstallTask, String> {
+    pub fn start_runtime_installation(
+        &self,
+        reinstall: bool,
+    ) -> Result<BrowserRuntimeInstallTask, String> {
         let mut maintenance = self
             .runtime_maintenance
             .lock()
@@ -177,10 +188,24 @@ impl BrowserManager {
         {
             return Ok(task.clone());
         }
-        let installer = maintenance
-            .installer
-            .clone()
-            .ok_or("Browser installation or repair is unavailable for this Core installation.")?;
+        let updater = maintenance.release_updater.clone();
+        let installer: BrowserRuntimeInstaller = if reinstall {
+            let release = updater
+                .clone()
+                .ok_or("Browser reinstallation requires a managed release.")?;
+            let inspect = maintenance
+                .inspector
+                .clone()
+                .ok_or("The browser runtime inspector is unavailable.")?;
+            Arc::new(move || {
+                release.install_browser()?;
+                inspect()
+            })
+        } else {
+            maintenance.installer.clone().ok_or(
+                "Browser installation or repair is unavailable for this Core installation.",
+            )?
+        };
         let task = BrowserRuntimeInstallTask {
             task_id: uuid::Uuid::new_v4().to_string(),
             state: "running".into(),
@@ -197,7 +222,9 @@ impl BrowserManager {
                     }
                     manager.configure_host_runtime(config)
                 });
+            let installed = updater.map(|release| release.browser_component_installed());
             if let Ok(mut state) = manager.runtime_maintenance.lock() {
+                if let Some(installed) = installed { state.component_installed = installed; }
                 let error = result.err().map(|message| message.chars().take(8192).collect::<String>());
                 state.diagnostic = error.clone();
                 if let Some(task) = &mut state.task {
@@ -280,16 +307,16 @@ mod tests {
             )
             .unwrap();
         assert!(!manager.runtime_status().unwrap().ready);
-        let first = manager.start_runtime_installation().unwrap();
+        let first = manager.start_runtime_installation(false).unwrap();
         assert_eq!(
             first.task_id,
-            manager.start_runtime_installation().unwrap().task_id
+            manager.start_runtime_installation(false).unwrap().task_id
         );
         gate.wait();
         let failed = finished(&manager);
         assert_eq!(failed.installation.unwrap().state, "failed");
         assert!(failed.diagnostic.unwrap().contains("network unavailable"));
-        let retry = manager.start_runtime_installation().unwrap();
+        let retry = manager.start_runtime_installation(false).unwrap();
         assert_ne!(first.task_id, retry.task_id);
         let success = finished(&manager);
         assert!(success.ready);

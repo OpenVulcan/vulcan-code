@@ -17,6 +17,7 @@
 
 pub mod apparmor;
 pub mod assemble;
+pub mod browser;
 pub mod digest;
 pub mod error;
 #[cfg(feature = "http")]

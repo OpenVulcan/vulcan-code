@@ -83,6 +83,11 @@ impl Drop for Source {
 /// Serves one release-object request, supporting the HTTP Range header emitted by Downloader.
 /// 应答一个发布对象请求，支持 Downloader 发出的 HTTP Range 请求头。
 fn respond(mut stream: TcpStream, directory: &Path, requests: &Mutex<Vec<Range>>) {
+    // Windows inherits the nonblocking listener mode; this bounded request reader expects blocking I/O.
+    // Windows 接受的连接继承监听器的非阻塞模式，带超时的请求读取使用阻塞 I/O。
+    stream
+        .set_nonblocking(false)
+        .expect("blocking fixture connection");
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("read timeout");
@@ -206,6 +211,18 @@ fn publish_component(
             },
         )]),
     };
+    publish_manifest(directory, &manifest);
+    Release {
+        manifest,
+        index,
+        locations,
+    }
+}
+
+/// Signs a synthetic release manifest and its channel pointer after all fixture components are known.
+/// 在夹具组件全部确定后，为合成发行清单及其通道指针签名。
+fn publish_manifest(directory: &Path, manifest: &ReleaseManifest) {
+    let platform = manifest.platform;
     let bytes = manifest.to_document().expect("manifest bytes");
     let pointer = ChannelPointer {
         schema: SCHEMA_VERSION,
@@ -230,11 +247,6 @@ fn publish_component(
             &sign_detached(&document, &TEST_SECRET),
         )
         .expect("publish signature");
-    }
-    Release {
-        manifest,
-        index,
-        locations,
     }
 }
 
@@ -559,5 +571,83 @@ fn browser_repair_uses_the_recorded_running_release_and_restores_the_missing_ent
     assert_eq!(source.take_ranges().len(), 1);
     updater.repair_installed_browser().unwrap();
     assert!(source.take_ranges().is_empty());
+    assert_waiting(&installed, &host);
+}
+
+/// Adds the optional browser on the running version, verifies a clean reinstall, and retains it on a prepared update.
+/// 在运行版本补装浏览器，验证干净重装并在已准备好的升级版本中保留组件。
+#[test]
+fn browser_add_reinstall_and_update_preserve_the_installed_selection() {
+    let directory = tempfile::tempdir().unwrap();
+    let objects = directory.path().join("feed");
+    let source = Source::new(objects.clone());
+    let (updater, installed, host) = fixture(directory.path(), &source, true);
+    // The installed core digest stays fixed while the signed release also advertises the optional browser.
+    // 已安装的 Core 摘要固定，签名发行清单同时提供可选浏览器。
+    let entry = "browser/runtime/chromium-host/main.js";
+    for (version, core) in [
+        ("1.0.0", b"initial-core".as_slice()),
+        ("1.0.1", b"next-core".as_slice()),
+    ] {
+        let mut release = publish(
+            &objects,
+            version,
+            &[("core.exe", core), ("base.bin", b"from-running")],
+        );
+        let browser = publish_component(
+            &objects,
+            version,
+            BROWSER_COMPONENT,
+            &[(entry, b"browser host")],
+        );
+        release
+            .manifest
+            .components
+            .extend(browser.manifest.components);
+        publish_manifest(&objects, &release.manifest);
+    }
+    check(&updater);
+    assert_eq!(updater.snapshot().ready_version.as_deref(), Some("1.0.1"));
+    assert_eq!(updater.browser_component_installed(), Some(false));
+    updater.install_browser().unwrap();
+    assert_eq!(updater.browser_component_installed(), Some(true));
+    assert!(updater.snapshot().ready_version.is_none());
+    let current = installed.root.version_dir(&installed.version);
+    assert_eq!(std::fs::read(current.join(entry)).unwrap(), b"browser host");
+    assert_eq!(
+        std::fs::read(current.join("core.exe")).unwrap(),
+        b"initial-core"
+    );
+    // A corrupt signed pack must leave the live tree and its install record untouched.
+    // 签名索引对应的包损坏时，应完整保留正在使用的目录和安装记录。
+    let ranges = source.take_ranges();
+    let pack_path = objects.join(&ranges.last().expect("downloaded browser pack").0);
+    let pack = std::fs::read(&pack_path).unwrap();
+    let record_before = std::fs::read(current.join(RECORD_FILE_NAME)).unwrap();
+    std::fs::write(&pack_path, vec![0; pack.len()]).unwrap();
+    assert!(updater.install_browser().is_err());
+    assert_eq!(std::fs::read(current.join(entry)).unwrap(), b"browser host");
+    assert_eq!(
+        std::fs::read(current.join(RECORD_FILE_NAME)).unwrap(),
+        record_before
+    );
+    std::fs::write(&pack_path, pack).unwrap();
+    // Reinstall must discard extra files and must not reuse damaged or outdated browser files.
+    // 重新安装应移除多余文件，且不得复用受损或过期的浏览器文件。
+    std::fs::write(current.join("browser/obsolete"), b"old").unwrap();
+    std::fs::write(current.join(entry), b"damaged").unwrap();
+    updater.install_browser().unwrap();
+    assert!(!current.join("browser/obsolete").exists());
+    assert_eq!(std::fs::read(current.join(entry)).unwrap(), b"browser host");
+    check(&updater);
+    assert_eq!(updater.snapshot().ready_version.as_deref(), Some("1.0.1"));
+    let next = installed.root.version_dir(&"1.0.1".parse().unwrap());
+    assert_eq!(std::fs::read(next.join(entry)).unwrap(), b"browser host");
+    assert!(
+        InstallRecord::read(&next)
+            .unwrap()
+            .components
+            .contains_key(&ComponentName::new(BROWSER_COMPONENT).unwrap())
+    );
     assert_waiting(&installed, &host);
 }

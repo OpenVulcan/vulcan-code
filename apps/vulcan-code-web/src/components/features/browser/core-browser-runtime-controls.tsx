@@ -41,14 +41,14 @@ export function CoreBrowserRuntimeControls({ compact = false }: { compact?: bool
   }, [refresh]);
   // start asks Core to install or repair; errors stay visible and allow an explicit retry.
   // start 请求 Core 安装或修复；错误保持可见并允许显式重试。
-  const start = async (): Promise<void> => {
+  const start = async (reinstall = false): Promise<void> => {
     if (startPending.current) return;
     startPending.current = true;
     revision.current += 1;
     setStarting(true);
     setError("");
     try {
-      const task = await installCoreBrowserRuntime();
+      const task = await installCoreBrowserRuntime(reinstall);
       if (mounted.current) setStatus((current) => current ? { ...current, installation: task } : current);
     } catch (reason) {
       if (mounted.current) setError(String(reason));
@@ -62,18 +62,24 @@ export function CoreBrowserRuntimeControls({ compact = false }: { compact?: bool
   const busy = starting || status?.installation?.state === "running";
   // A background readiness check must not add and remove a temporary toolbar row.
   // 后台就绪检查不得临时插入再移除工具栏行。
-  if (compact && !busy && !error && (!status || (status.ready && !status.diagnostic && !status.installation?.error))) return null;
+  if (compact && !busy && !error && (!status || (status.ready && status.componentInstalled !== false && !status.diagnostic && !status.installation?.error))) return null;
+  // A component omitted from the install record still needs registration even if leftover files pass inspection.
+  // 即使遗留文件通过检查，安装记录未登记的组件仍须正式补装。
+  const installLabel = status?.componentInstalled === false ? "browser.installComponent"
+    : status?.ready || status?.componentInstalled ? "browser.repairComponent" : "browser.installRepairComponent";
   return <div className="vk-browser-runtime">
     <div>
       <span role="status">{busy
-        ? t(status?.componentInstalled ? "settings.appUpdate.repairing" : "browser.downloadingAndVerifyingThe")
+        ? t("browser.downloadingAndVerifyingThe")
         : status?.ready ? t("browser.coreBrowserReady")
         : status?.componentInstalled === false ? t("browser.optionalNotInstalled")
         : status ? t("browser.builtInCoreBrowser")
         : t("browser.checkingCoreBrowser")}</span>
       {status?.canInstall && <Button type="button" size="sm" variant="outline" disabled={busy}
         title={status.componentInstalled ? t("settings.appUpdate.repairHint") : undefined}
-        onClick={() => void start()}>{t(status.ready || status.componentInstalled ? "browser.repairComponent" : "browser.installRepairComponent")}</Button>}
+        onClick={() => void start()}>{t(installLabel)}</Button>}
+      {status?.canInstall && status.componentInstalled === true && <Button type="button" size="sm" variant="outline" disabled={busy}
+        onClick={() => void start(true)}>{t("browser.reinstallComponent")}</Button>}
       <Button type="button" size="sm" variant="ghost" disabled={starting} onClick={() => void refresh()}>
         {t("browser.refreshStatus")}
       </Button>

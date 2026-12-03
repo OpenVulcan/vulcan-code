@@ -411,6 +411,11 @@ fn render(frame: &mut Frame<'_>, session: &Session, translator: &Translator) {
         Page::Done(outcome) => {
             let version = outcome.version.as_str();
             let title = match &outcome.action {
+                Action::AddBrowser => filled(
+                    translator,
+                    "setup.done.addedBrowser",
+                    &[("version", version)],
+                ),
                 Action::Install => {
                     filled(translator, "setup.done.installed", &[("version", version)])
                 }
@@ -458,6 +463,11 @@ fn render(frame: &mut Frame<'_>, session: &Session, translator: &Translator) {
 fn action_title(translator: &Translator, review: &Review, prefix: &str) -> String {
     let version = review.version.as_str();
     match &review.action {
+        Action::AddBrowser => filled(
+            translator,
+            "setup.review.addBrowser",
+            &[("version", version)],
+        ),
         Action::Install => filled(
             translator,
             &format!("{prefix}.install"),

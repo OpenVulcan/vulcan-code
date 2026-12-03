@@ -65,6 +65,9 @@ impl Stage {
 /// 一次运行对安装所做的事。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
+    /// Add the browser to the installed version.
+    /// 为已安装的当前版本补装浏览器。
+    AddBrowser,
     /// A first installation.
     /// 首次安装。
     Install,
@@ -199,6 +202,9 @@ impl Outcome {
         println!();
         let directory = self.directory.display();
         match &self.action {
+            Action::AddBrowser => {
+                println!("Installed the browser for Vulcan Code {}.", self.version)
+            }
             Action::Install => println!("Installed Vulcan Code {} into {directory}.", self.version),
             Action::Update { from } => println!(
                 "Updated Vulcan Code from {from} to {} in {directory}.",
@@ -408,6 +414,7 @@ impl Reporter for Plain {
         println!();
         let version = &review.version;
         match &review.action {
+            Action::AddBrowser => println!("Install the browser for Vulcan Code {version}"),
             Action::Install => println!("Install Vulcan Code {version}"),
             Action::Update { from } => println!("Update Vulcan Code {from} to {version}"),
             Action::Refresh => {

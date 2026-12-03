@@ -33,6 +33,22 @@ pub(crate) struct Installed {
 }
 
 impl Installed {
+    /// Reads the installed component set for this operation, including components added since startup.
+    /// 读取本次操作的实际组件集合，包含启动后补装的组件。
+    pub(crate) fn refreshed(&self) -> Result<Self, vulcan_install_core::FormatError> {
+        let record = InstallRecord::read(&self.root.version_dir(&self.version))?;
+        if record.version != self.version
+            || record.platform != self.platform
+            || record.install_epoch != self.install_epoch
+        {
+            return Err(super::invalid("the running installation identity changed"));
+        }
+        Ok(Self {
+            components: record.components.into_keys().collect(),
+            ..self.clone()
+        })
+    }
+
     /// The same executable inside another installed version.
     /// 另一个已安装版本中的同一可执行文件。
     pub(crate) fn executable_of(&self, version: &ReleaseVersion) -> PathBuf {

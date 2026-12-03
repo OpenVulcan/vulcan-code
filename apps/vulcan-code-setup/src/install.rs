@@ -9,7 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use vulcan_install_core::assemble::Assembly;
+use vulcan_install_core::assemble::{Assembly, PreparedAssembly};
+use vulcan_install_core::browser::{BrowserInstallation, adds_only_browser};
 use vulcan_install_core::fetch::{Downloader, Route};
 use vulcan_install_core::index::ComponentIndex;
 use vulcan_install_core::install_root::{CURRENT_LINK, InstallLock, InstallRoot, UPDATES_DIR};
@@ -428,7 +429,20 @@ pub(super) fn recorded_choices(
     ownership: &Ownership,
 ) -> Result<Option<SetupState>, String> {
     match ownership {
-        Ownership::Owned(state) => Ok(Some(state.clone())),
+        Ownership::Owned(state) => {
+            let mut choices = state.clone();
+            // Core can add the browser without running setup. Use the active version record on every later update.
+            // Core 可独立补装浏览器；后续安装器更新必须读取活动版本的实际记录。
+            let installation = InstallRoot::new(root);
+            if let Current::Version(version) = root::current(&installation)? {
+                let components = root::installed_components(&installation, &version)?;
+                choices.with = components
+                    .into_iter()
+                    .filter(|name| crate::args::OPTIONAL_COMPONENTS.contains(&name.as_str()))
+                    .collect();
+            }
+            Ok(Some(choices))
+        }
         #[cfg(windows)]
         Ownership::Inno(_) => crate::inno::choices(root).map(Some),
         _ => {
@@ -541,6 +555,15 @@ fn apply_target(
         _ => None,
     };
     let components = choices.components()?;
+    // Adding only the optional browser targets this installation even when a newer release is available.
+    // 仅补装浏览器时固定选定安装的当前版本，即使通道上已有新版。
+    let present = installed
+        .as_ref()
+        .map(|version| root::installed_components(&root, version))
+        .transpose()?;
+    let adding_browser = present
+        .as_ref()
+        .is_some_and(|names| adds_only_browser(names, &components));
     let floor = match &installed {
         Some(version) => version.clone(),
         None => "0.0.0"
@@ -564,6 +587,8 @@ fn apply_target(
                     .map_err(|error| failure(&cancel, error))?,
             )
         }
+    } else if adding_browser {
+        None
     } else {
         find_update(
             &mut downloader,
@@ -597,16 +622,26 @@ fn apply_target(
             }
         }
         (None, Some(version)) => {
-            let present = root::installed_components(&root, version)?;
-            if present != components {
+            let present = present.as_ref().ok_or("missing installed component set")?;
+            if adding_browser {
+                let manifest = read_manifest(&mut downloader, BUILT_IN_KEYS, version, platform)
+                    .map_err(|error| failure(&cancel, error))?;
+                let indexes = read_indexes(&mut downloader, &manifest, &components)
+                    .map_err(|error| failure(&cancel, error))?;
+                Work::Assemble {
+                    manifest: Box::new(manifest),
+                    indexes,
+                }
+            } else if present != &components {
                 return Err(format!(
                     "{version} is installed with {}; it cannot change to {} until a newer version \
                      is published, or after `vulcan-code-setup uninstall`",
-                    join(&present),
+                    join(present),
                     join(&components)
                 ));
+            } else {
+                Work::Refresh(version.clone())
             }
-            Work::Refresh(version.clone())
         }
         (None, None) => {
             return Err(format!(
@@ -635,6 +670,7 @@ fn apply_target(
     };
     let action = match (&work, &installed) {
         (Work::Refresh(_), _) => Action::Refresh,
+        (Work::Assemble { .. }, Some(from)) if from == &version => Action::AddBrowser,
         (Work::Assemble { .. }, Some(from)) => Action::Update {
             from: from.to_string(),
         },
@@ -666,7 +702,14 @@ fn apply_target(
     let lock = root.lock().map_err(|error| error.to_string())?;
     // A concurrent setup may have completed while this run was reading release objects.
     // 本次读取发布对象时，另一个安装进程可能已经完成。
-    if root::current(&root)? != current || &root::installable(root_path)? != ownership {
+    if root::current(&root)? != current
+        || &root::installable(root_path)? != ownership
+        || installed
+            .as_ref()
+            .map(|version| root::installed_components(&root, version))
+            .transpose()?
+            != present
+    {
         return Err(String::from(
             "the installation changed while preparing the update; retry",
         ));
@@ -898,6 +941,30 @@ fn assemble(
         // 旧更新器可能在调用安装器前已组装确切目标版本。
         let record = vulcan_install_core::record::InstallRecord::read(&version_dir)
             .map_err(|error| error.to_string())?;
+        if adds_only_browser(
+            record.components.keys(),
+            indexes.iter().map(|index| &index.component),
+        ) {
+            let index = indexes
+                .into_iter()
+                .find(|index| index.component.as_str() == BROWSER_COMPONENT)
+                .ok_or("the signed browser component is missing")?;
+            let install =
+                BrowserInstallation::new(root, lock, &manifest).map_err(|e| e.to_string())?;
+            let prepared = install.prepare(index).map_err(|e| e.to_string())?;
+            review.download = prepared.download_bytes();
+            decide(reporter, &review)?;
+            reporter.before_change(root.path(), Change::Apply)?;
+            download_assembly(prepared, downloader, reporter, cancel)?;
+            if cancel.load(Ordering::Relaxed) {
+                return Err(String::from(crate::CANCELLED));
+            }
+            install.commit().map_err(|e| e.to_string())?;
+            if root.current_version().map_err(|e| e.to_string())?.as_ref() == Some(version) {
+                return Ok(false);
+            }
+            return activate_release(root, lock, version, reporter, cancel, check_release_build);
+        }
         if record.version != *version
             || record.platform != manifest.platform
             || record.install_epoch != manifest.install_epoch
@@ -935,6 +1002,18 @@ fn assemble(
     review.download = prepared.download_bytes();
     decide(reporter, &review)?;
     reporter.before_change(root.path(), Change::Apply)?;
+    download_assembly(prepared, downloader, reporter, cancel)?;
+    activate_release(root, lock, version, reporter, cancel, check_release_build)
+}
+
+/// Completes a reviewed assembly and reports downloaded bytes or the caller's cancellation error.
+/// 完成已审阅的组装计划，向安装界面报告接收字节数，取消时返回本次操作的取消错误。
+fn download_assembly(
+    prepared: PreparedAssembly<'_>,
+    downloader: &mut Downloader,
+    reporter: &dyn Reporter,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
     reporter.stage(Stage::Downloading);
     let total = prepared.download_bytes();
     let counter = downloader.received_counter();
@@ -958,8 +1037,7 @@ fn assemble(
         done.store(true, Ordering::Relaxed);
         result
     });
-    result.map_err(|error| failure(cancel, error))?;
-    activate_release(root, lock, version, reporter, cancel, check_release_build)
+    result.map(|_| ()).map_err(|error| failure(cancel, error))
 }
 
 /// Probes a verified release before switching the install root's active version.
@@ -1544,3 +1622,6 @@ mod tests {
         assert!(!embeddable("/opt/\"x"));
     }
 }
+
+#[cfg(test)]
+mod browser_tests;

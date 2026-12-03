@@ -662,8 +662,10 @@ impl Setup {
                 .label(self.text(title))
                 .size(15)
                 .on_toggle_maybe(
-                    (!(self.before_edit.is_some() && matches!(field, OptionField::Browser)))
-                        .then_some(move |value| Message::Option(field, value)),
+                    (!(self.before_edit.is_some()
+                        && self.browser_already_installed
+                        && matches!(field, OptionField::Browser)))
+                    .then_some(move |value| Message::Option(field, value)),
                 )
         ]
         .spacing(3);
@@ -913,7 +915,7 @@ impl Setup {
             Confirmation::Remove(true, _) => ("setup.gui.eraseData", button::danger),
             Confirmation::Remove(..) => ("setup.gui.uninstall", button::danger),
             Confirmation::Install(review, _) => match review.action {
-                Action::Install => ("setup.gui.install", button::primary),
+                Action::Install | Action::AddBrowser => ("setup.gui.install", button::primary),
                 Action::Update { .. } => ("setup.gui.update", button::primary),
                 Action::Refresh => ("setup.gui.continue", button::primary),
             },
@@ -1115,6 +1117,8 @@ impl Setup {
         // Updates carry both versions in the signed install plan.
         // 更新在签名安装计划中同时记录两个版本。
         let (key, from) = match (action, done) {
+            (Action::AddBrowser, false) => ("setup.review.addBrowser", ""),
+            (Action::AddBrowser, true) => ("setup.done.addedBrowser", ""),
             (Action::Install, false) => ("setup.review.install", ""),
             (Action::Install, true) => ("setup.done.installed", ""),
             (Action::Update { from }, false) => ("setup.review.update", from.as_str()),

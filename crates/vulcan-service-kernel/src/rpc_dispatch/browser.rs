@@ -8,6 +8,7 @@ use super::*;
 pub(super) const RPC_METHODS: &[&str] = &[
     "browser.runtime.status",
     "browser.runtime.install",
+    "browser.runtime.reinstall",
     "browser.session.create",
     "browser.session.list",
     "browser.session.close",
@@ -62,7 +63,10 @@ pub(super) async fn dispatch(
     if !RPC_METHODS.contains(&method) {
         return Ok(ServiceRpcDispatch::Unknown);
     }
-    if matches!(method, "browser.runtime.status" | "browser.runtime.install") {
+    if matches!(
+        method,
+        "browser.runtime.status" | "browser.runtime.install" | "browser.runtime.reinstall"
+    ) {
         if params.as_object().is_none_or(|fields| !fields.is_empty()) {
             return Err(WebuiServiceRpcError::InvalidParams(String::from(
                 "invalid params for browser runtime operation: empty object required",
@@ -72,9 +76,9 @@ pub(super) async fn dispatch(
         // runtime 是 Core 全局安装组件能力；此时尚不存在会话浏览器身份。
         let manager = crate::browser::service_browser_manager(&state)
             .map_err(WebuiServiceRpcError::Service)?;
-        if method == "browser.runtime.install" {
+        if method != "browser.runtime.status" {
             return Ok(ServiceRpcDispatch::Handled(rpc_json_result(
-                manager.start_runtime_installation(),
+                manager.start_runtime_installation(method == "browser.runtime.reinstall"),
             )));
         }
         return Ok(ServiceRpcDispatch::Handled(rpc_json_result(

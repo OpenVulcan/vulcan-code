@@ -16,6 +16,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use vulcan_install_core::assemble::Assembly;
+use vulcan_install_core::browser::{BrowserInstallation, adds_only_browser};
 use vulcan_install_core::fetch::{Downloader, Route};
 use vulcan_install_core::index::{ComponentIndex, IndexEntry};
 use vulcan_install_core::install_root::{
@@ -24,6 +25,7 @@ use vulcan_install_core::install_root::{
 };
 use vulcan_install_core::layout::installer_key;
 use vulcan_install_core::manifest::{DownloadKind, InnoUpdate, ReleaseManifest};
+use vulcan_install_core::names::{BROWSER_COMPONENT, ComponentName};
 use vulcan_install_core::names::{Channel, ReleaseVersion};
 use vulcan_install_core::record::{InstallRecord, RECORD_FILE_NAME};
 use vulcan_install_core::repair::prepare_repair;
@@ -638,6 +640,8 @@ impl AppUpdater {
                 .installed
                 .as_ref()
                 .ok()?
+                .refreshed()
+                .ok()?
                 .components
                 .iter()
                 .any(|component| {
@@ -657,6 +661,15 @@ impl AppUpdater {
         self.inner.claim(AppUpdateActivity::Repairing)?;
         self.inner
             .run_claimed(AppUpdateOperation::Repair, Inner::repair)
+    }
+
+    /// Installs a fresh signed copy of the browser for the running release and waits for publication.
+    /// 为运行版本安装全新的签名浏览器副本，并等待发布完成。
+    pub fn install_browser(&self) -> Result<(), String> {
+        self.inner.available()?;
+        self.inner.claim(AppUpdateActivity::Repairing)?;
+        self.inner
+            .run_claimed(AppUpdateOperation::Repair, Inner::install_browser)
     }
 
     /// Cancels a running download or repair; what is complete is kept for the next attempt.
@@ -739,7 +752,11 @@ impl AppUpdater {
     /// the version shown before confirmation.
     /// 应用已就绪更新并请求重启。传入 `expected` 时须匹配确认前展示的版本。
     pub fn restart(&self, expected: Option<&str>) -> Result<AppUpdateSnapshot, String> {
-        let installed = self.inner.available()?;
+        let installed = self
+            .inner
+            .available()?
+            .refreshed()
+            .map_err(|error| error.to_string())?;
         let ready = {
             let mut state = self.inner.lock();
             if state.activity != AppUpdateActivity::Idle {
@@ -789,7 +806,7 @@ impl AppUpdater {
         };
         let result = if matches!(ready.apply, Apply::Switch) {
             self.inner
-                .switch_and_restart(installed, &ready, event, plan)
+                .switch_and_restart(&installed, &ready, event, plan)
         } else {
             self.inner.host.restart(event, plan)
         };
@@ -948,6 +965,7 @@ impl Inner {
         self.notify();
         let result = match &self.installed {
             Ok(installed) => self.downloader().and_then(|mut downloader| {
+                let installed = installed.refreshed()?;
                 let done = AtomicBool::new(false);
                 let outcome = std::thread::scope(|scope| {
                     scope.spawn(|| {
@@ -958,7 +976,7 @@ impl Inner {
                             }
                         }
                     });
-                    let outcome = work(self, installed, &mut downloader);
+                    let outcome = work(self, &installed, &mut downloader);
                     done.store(true, Ordering::Relaxed);
                     outcome
                 });
@@ -1234,6 +1252,21 @@ impl Inner {
             .join(RECORD_FILE_NAME)
             .is_file()
         {
+            let existing = InstallRecord::read(&root.version_dir(&manifest.version))?;
+            if adds_only_browser(existing.components.keys(), &installed.components) {
+                let browser = indexes
+                    .into_iter()
+                    .find(|index| index.component.as_str() == BROWSER_COMPONENT)
+                    .ok_or_else(|| invalid("missing prepared browser component index"))?;
+                let installation = BrowserInstallation::new(root, lock, manifest)?;
+                let prepared = installation.prepare(browser)?;
+                self.track(downloader, prepared.download_bytes() + then_bytes);
+                prepared.complete(downloader)?;
+                if downloader.is_cancelled() {
+                    return Err(FormatError::Cancelled);
+                }
+                installation.commit()?;
+            }
             prepared::validate_assembly(installed, manifest)?;
             self.track(downloader, then_bytes);
         } else {
@@ -1277,6 +1310,50 @@ impl Inner {
 
     /// Hashes every installed file and restores the missing or changed ones.
     /// 计算每个已安装文件的哈希，并恢复缺失或被改动的文件。
+    /// Selects the signed browser pack for the exact running version, then publishes it under the install lock.
+    /// 在安装锁内选择运行版本的签名浏览器包并发布；与更新操作共用相同锁。
+    fn install_browser(
+        &self,
+        installed: &Installed,
+        downloader: &mut Downloader,
+    ) -> Result<(), FormatError> {
+        let root = &installed.root;
+        let lock = root.lock()?;
+        if root.current_version()?.as_ref() != Some(&installed.version) {
+            return Err(invalid(
+                "the running installation changed before browser installation",
+            ));
+        }
+        let manifest = read_manifest(
+            downloader,
+            self.keys,
+            &installed.version,
+            installed.platform,
+        )?;
+        let browser = ComponentName::new(BROWSER_COMPONENT)?;
+        let mut indexes = read_indexes(downloader, &manifest, [&browser])?;
+        let index = indexes
+            .pop()
+            .ok_or_else(|| invalid("missing browser component index"))?;
+        let addition = !installed.refreshed()?.components.contains(&browser);
+        let install = BrowserInstallation::new(root, &lock, &manifest)?;
+        let prepared = install.prepare(index)?;
+        self.track(downloader, prepared.download_bytes());
+        prepared.complete(downloader)?;
+        if downloader.is_cancelled() {
+            return Err(FormatError::Cancelled);
+        }
+        if addition {
+            // A prepared update without this component must be re-planned before restart.
+            // 缺少此组件的待应用更新在重启前必须重新规划；保留其已下载文件。
+            root.remove_marker(&lock, PREPARED_UPDATE_FILE)?;
+            let mut state = self.lock();
+            state.offer = None;
+            state.ready = None;
+        }
+        install.commit()
+    }
+
     fn repair(
         &self,
         installed: &Installed,
