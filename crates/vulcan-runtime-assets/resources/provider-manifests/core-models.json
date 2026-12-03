@@ -1,7 +1,7 @@
 {
   "schema_version": "vulcan.core-models.v1",
-  "revision": 9,
-  "published_at": "2026-11-25T05:41:12Z",
+  "revision": 12,
+  "published_at": "2026-12-01T10:59:59Z",
   "models": [
     {
       "model_id": "beam-free",
@@ -2498,11 +2498,11 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "adaptive"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 65536
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-5-flash"
     },
     {
       "model_id": "qwen3.5-plus",
@@ -2515,11 +2515,11 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "adaptive"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 65536
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus"
     },
     {
       "model_id": "qwen3.6-flash",
@@ -2533,10 +2533,10 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "adaptive"],
-        "context_limit": 1000000
+        "context_limit": 983616
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash"
     },
     {
       "model_id": "qwen3.6-max-preview",
@@ -2567,10 +2567,10 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "adaptive"],
-        "context_limit": 1000000
+        "context_limit": 983616
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus"
     },
     {
       "model_id": "qwen3.7-flash",
@@ -2602,10 +2602,10 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "adaptive"],
-        "context_limit": 1000000
+        "context_limit": 983616
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-7-max"
     },
     {
       "model_id": "qwen3.7-max-2026-06-08",
@@ -2618,11 +2618,11 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "adaptive"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 65536
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-7-max"
     },
     {
       "model_id": "qwen3.7-plus",
@@ -2636,10 +2636,10 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "adaptive"],
-        "context_limit": 1000000
+        "context_limit": 983616
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus"
     },
     {
       "model_id": "qwen3.7-text-embedding",
@@ -2703,7 +2703,7 @@
         "reasoning": "native",
         "reasoning_control": "effort_selection",
         "reasoning_efforts": ["low", "medium", "xhigh"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 131072
       },
       "verification": "verified",
@@ -2721,11 +2721,11 @@
         "reasoning": "native",
         "reasoning_control": "toggle",
         "reasoning_efforts": ["none", "high"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 131072
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-8-27b"
     },
     {
       "model_id": "qwen3.8-flash",
@@ -2739,11 +2739,11 @@
         "reasoning": "native",
         "reasoning_control": "fixed_on",
         "reasoning_efforts": ["adaptive"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 131072
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash"
     },
     {
       "model_id": "qwen4-max",
@@ -2757,7 +2757,7 @@
         "reasoning": "native",
         "reasoning_control": "effort_selection",
         "reasoning_efforts": ["none", "low", "high", "xhigh"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 262144
       },
       "verification": "verified",
@@ -2775,11 +2775,11 @@
         "reasoning": "native",
         "reasoning_control": "fixed_on",
         "reasoning_efforts": ["adaptive"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 131072
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-8-max"
     },
     {
       "model_id": "qwen3.8-max-0902",
@@ -2793,10 +2793,10 @@
         "reasoning": "native",
         "reasoning_control": "effort_selection",
         "reasoning_efforts": ["low", "medium", "xhigh"],
-        "context_limit": 1000000
+        "context_limit": 983616
       },
       "verification": "seeded",
-      "provenance_ref": "builtin:core.seed.2026-11-08"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-8-max"
     },
     {
       "model_id": "qwen3.8-omni-flash",
@@ -2809,11 +2809,11 @@
         "reasoning": "native",
         "reasoning_control": "effort_selection",
         "reasoning_efforts": ["none", "low", "medium", "xhigh"],
-        "context_limit": 1000000,
+        "context_limit": 983616,
         "output_limit": 131072
       },
       "verification": "verified",
-      "provenance_ref": "https://help.aliyun.com/en/model-studio/qwen3-8-omni-flash"
+      "provenance_ref": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash"
     },
     {
       "model_id": "seed-2.1-pro",
@@ -2928,6 +2928,24 @@
       },
       "verification": "seeded",
       "provenance_ref": "builtin:core.seed.2026-11-08"
+    },
+    {
+      "model_id": "step-5",
+      "display_name": "Step 5",
+      "vendor": "stepfun",
+      "aliases": ["stepfun/step-5"],
+      "capabilities": {
+        "operations": ["conversation_respond"],
+        "input_resources": ["image", "video"],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+        "context_limit": 1024000,
+        "output_limit": 64000
+      },
+      "verification": "verified",
+      "provenance_ref": "https://platform.stepfun.com/docs/zh/guides/models/step-5"
     },
     {
       "model_id": "step-5-preview",
@@ -3077,7 +3095,7 @@
       },
       {
         "url": "https://help.aliyun.com/zh/model-studio/qwen4-max",
-        "note": "The formal Qwen4 Max has a 1M-token context, a combined thinking and answer limit of 262,144 tokens, and a non-thinking output limit of 131,072. Its canonical efforts are low, high, and xhigh, with high as the provider default."
+        "note": "The total context is 1,000,000 tokens. Maximum input is 983,616 tokens with thinking (the default) and 991,808 without it. Vulcan uses the lower input ceiling for its shared context and input budget. Maximum output is 262,144 tokens with thinking and 131,072 without it."
       },
       {
         "url": "https://help.aliyun.com/zh/model-studio/qwen3-8-2-4t-a95b",
@@ -3086,6 +3104,50 @@
       {
         "url": "https://help.aliyun.com/en/model-studio/qwen3-8-omni-flash",
         "note": "The updated non-realtime model contract specifies 1M context, 131,072 output tokens, text, image, video and audio input, and text-only output."
+      },
+      {
+        "url": "https://platform.stepfun.com/docs/zh/guides/models/step-5",
+        "note": "Step 5 accepts text, images and video and generates text at five reasoning efforts. The international Step Plan model directory reports max_input_tokens 1024000 and max_output_tokens 64000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-5-flash",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-5-plus",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-6-flash",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-6-plus",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-7-max",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-7-plus",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-8-27b",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-8-flash",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-8-max",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
+      },
+      {
+        "url": "https://help.aliyun.com/zh/model-studio/qwen3-8-omni-flash",
+        "note": "Official context limits specify up to 983,616 input tokens with thinking and 991,808 without thinking in a total window of 1,000,000."
       }
     ]
   }

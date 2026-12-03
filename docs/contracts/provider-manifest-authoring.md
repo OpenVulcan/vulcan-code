@@ -606,7 +606,7 @@ Responses 摘要块变化）之前插入空行；同一请求一旦出现非空�
 处理特殊 usage 的流程：
 
 1. 保存脱敏真实响应 fixture；
-2. 在供应商默认或模型作用域定义 usage Profile；
+2. 在共用的协议路由引用 usage Profile；需要按模型区分时使用模型规则；
 3. 声明精确字段路径和单位，不写候选字段 fallback；
 4. fixture 同时断言规范化统计与 provenance；
 5. 若供应商不同模型返回不同字段，分别用 Exact 规则引用不同 Profile。

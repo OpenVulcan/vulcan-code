@@ -5,6 +5,7 @@ use super::{
     resolve_input_resource_constraints, resolve_request_projection_chain,
     resolve_response_projection_chain, resolve_usage_extraction_chain,
 };
+use crate::execution::test_support::bundled_manifest_route;
 use vulcan_llm_core::OPENAI_CHAT_PROFILE_ID;
 
 /// Model MIME configuration replaces provider MIME configuration, while absent restrictions leave host defaults available.
@@ -79,84 +80,104 @@ fn native_media_mime_precedence_preserves_independent_configuration() {
     );
 }
 
-/// Replays the two captured Step Plan chunks through the selected manifest usage chain.
-/// 将 Step Plan 实际捕获的两帧按所选清单用量链重放，验证累计值不会提前冻结或重复相加。
+/// Replays the recorded preview prefix and the release stream through their signed usage profiles.
+/// 通过签名用量配置重放预览版的前两帧和正式版的完整响应流。
 #[test]
 fn stepfun_plan_step5_cumulative_usage_does_not_freeze_on_first_chunk() {
-    // Compile the actual bundled declaration and resolve the exact observed entry/model.
-    // 编译真实随包声明，并解析本次实际观察到的入口与模型。
+    // Resolve each capture against its actual entry so the preview and release can evolve independently.
+    // 按采集时的实际入口解析每份样本，使预览版和正式版能够独立演进。
     let manifests = crate::provider_manifest::load_bundled_resolved_manifests();
     let manifest = manifests.get("stepfun").expect("StepFun must be bundled");
-    let profiles = resolve_usage_extraction_chain(
-        manifest,
-        "step-plan",
-        Some("plan-key"),
-        "step-5-preview",
-        OPENAI_CHAT_PROFILE_ID,
-        vulcan_llm_core::standard_usage_profiles(
-            vulcan_llm_core::UpstreamProtocol::OpenAiChatCompletions,
+    for (entry, model, capture, frame_count, expected_usage) in [
+        (
+            "step-plan",
+            "step-5-preview",
+            include_str!("fixtures/stepfun-step5-cumulative.sse"),
+            2,
+            [22862, 1, 22863, 0, 0],
         ),
-    )
-    .expect("the captured route must resolve its usage profiles");
-    let mut accumulator = vulcan_llm_core::UsageAccumulator::default();
-    let mut observations = 0;
-    // The fixture contains only the captured prefix; no synthetic final response is claimed.
-    // 夹具仅包含真实捕获前缀，不将合成终态冒充上游完整响应。
-    for line in include_str!("fixtures/stepfun-step5-cumulative.sse").lines() {
-        let Some(data) = line.strip_prefix("data: ") else {
-            continue;
-        };
-        let frame: serde_json::Value =
-            serde_json::from_str(data).expect("captured frame must parse");
-        for profile in &profiles {
-            if let Some(observation) = profile
-                .extract(vulcan_llm_core::UsageRecordKind::SseEvent, &frame)
-                .expect("captured usage fields must parse")
-            {
-                accumulator
-                    .apply(None, observation)
-                    .expect("cumulative chunk must not conflict with an earlier final usage");
-                observations += 1;
+        (
+            "international-step-plan",
+            "step-5",
+            include_str!("fixtures/stepfun-step5-international-plan.sse"),
+            4,
+            [26, 3, 29, 0, 1],
+        ),
+    ] {
+        let route = bundled_manifest_route("stepfun", entry, OPENAI_CHAT_PROFILE_ID);
+        let profiles = resolve_usage_extraction_chain(
+            manifest,
+            entry,
+            Some("plan-key"),
+            model,
+            OPENAI_CHAT_PROFILE_ID,
+            route.protocol_route.usage_extraction_profiles,
+        )
+        .expect("the captured route must resolve its usage profiles");
+        let mut accumulator = vulcan_llm_core::UsageAccumulator::default();
+        let mut observations = 0;
+        // The Chat terminator carries no JSON usage; the release reports final counts just before it.
+        // Chat 结束标记不含 JSON 用量，正式版在它之前单独上报最终计数。
+        for data in capture
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .take_while(|data| *data != "[DONE]")
+        {
+            let frame: serde_json::Value =
+                serde_json::from_str(data).expect("captured frame must parse");
+            for profile in &profiles {
+                if let Some(observation) = profile
+                    .extract(vulcan_llm_core::UsageRecordKind::SseEvent, &frame)
+                    .expect("captured usage fields must parse")
+                {
+                    accumulator
+                        .apply(None, observation)
+                        .expect("cumulative chunk must not conflict with an earlier final usage");
+                    observations += 1;
+                }
             }
         }
-    }
-    assert_eq!(
-        observations, 2,
-        "each captured chunk must match exactly one usage profile"
-    );
-    for (actual, expected) in [
-        (accumulator.usage().input_tokens, 22862),
-        (accumulator.usage().output_tokens, 1),
-        (accumulator.usage().total_tokens, 22863),
-        (accumulator.usage().cache_read_tokens, 0),
-        (accumulator.usage().reasoning_tokens, 0),
-    ] {
         assert_eq!(
-            actual,
-            vulcan_ai_contract::UsageValue::Known {
-                value: expected,
-                source: vulcan_ai_contract::UsageValueSource::Reported,
-            }
+            observations, frame_count,
+            "each captured chunk must match exactly one usage profile"
         );
+        for (actual, expected) in [
+            accumulator.usage().input_tokens,
+            accumulator.usage().output_tokens,
+            accumulator.usage().total_tokens,
+            accumulator.usage().cache_read_tokens,
+            accumulator.usage().reasoning_tokens,
+        ]
+        .into_iter()
+        .zip(expected_usage)
+        {
+            assert_eq!(
+                actual,
+                vulcan_ai_contract::UsageValue::Known {
+                    value: expected,
+                    source: vulcan_ai_contract::UsageValueSource::Reported,
+                }
+            );
+        }
+        assert_eq!(
+            accumulator
+                .source_paths()
+                .get(&vulcan_llm_core::UsageField::TotalTokens)
+                .map(String::as_str),
+            Some("/usage/total_tokens")
+        );
+        assert!(
+            !accumulator.is_final(),
+            "StepFun SSE usage records must remain snapshots until the protocol terminates"
+        );
+        assert!(accumulator.validation_flags().is_empty());
     }
-    assert_eq!(
-        accumulator
-            .source_paths()
-            .get(&vulcan_llm_core::UsageField::TotalTokens)
-            .map(String::as_str),
-        Some("/usage/total_tokens")
-    );
-    assert!(
-        !accumulator.is_final(),
-        "an unfinished stream must remain a cumulative snapshot"
-    );
-    assert!(accumulator.validation_flags().is_empty());
 }
 
-/// Keeps the cumulative exception within the captured entry/model and preserves JSON final usage.
-/// 将累计统计特例限制在已捕获的入口与模型，并保留非流式 JSON 的最终用量语义。
+/// Keeps the same usage chain on both plan routes, including an ID added by the user.
+/// 两个套餐入口共用用量解析链，包含用户手动新增的模型标识。
 #[test]
-fn stepfun_cumulative_profile_is_limited_to_observed_route() {
+fn stepfun_plan_usage_profiles_inherit_the_protocol_route() {
     let manifests = crate::provider_manifest::load_bundled_resolved_manifests();
     let manifest = manifests.get("stepfun").expect("StepFun must be bundled");
     let standard = vulcan_llm_core::standard_usage_profiles(
@@ -166,30 +187,43 @@ fn stepfun_cumulative_profile_is_limited_to_observed_route() {
         .iter()
         .find(|profile| profile.record_kind == vulcan_llm_core::UsageRecordKind::JsonBody)
         .expect("standard Chat must define JSON-body usage");
-    // Different regions/products and sibling models do not inherit unverified wire facts.
-    // 其他地区、产品及同系列模型不继承未经验证的线路事实。
     for (entry, credential) in [
         ("official-api", "api-key"),
         ("step-plan", "plan-key"),
         ("international-api", "api-key"),
         ("international-step-plan", "plan-key"),
     ] {
-        for model in [
-            "step-3.7-flash",
-            "step-3.5-flash-2603",
-            "step-3.5-flash",
-            "step-5-preview",
-        ] {
+        // Resolve the compiled protocol route first, including its standard baseline when profiles are absent.
+        // 先解析已编译的协议线路；未声明配置时由线路提供标准解析。
+        let route = bundled_manifest_route("stepfun", entry, OPENAI_CHAT_PROFILE_ID);
+        let route_profiles = route.protocol_route.usage_extraction_profiles;
+        let models = manifest.catalog_models[entry]
+            .iter()
+            .map(|model| model.model_id.as_str());
+        // The extra ID exercises the missing model-rule branch used by manual additions.
+        // 额外标识覆盖手动新增模型缺少精确规则的分支。
+        let manual_model = "stepfun-test-manual-model";
+        assert!(
+            manifest
+                .rule_for_model(entry, Some(credential), manual_model)
+                .is_none()
+        );
+        for model in models.chain(std::iter::once(manual_model)) {
             let profiles = resolve_usage_extraction_chain(
                 manifest,
                 entry,
                 Some(credential),
                 model,
                 OPENAI_CHAT_PROFILE_ID,
-                standard.clone(),
+                route_profiles.clone(),
             )
             .expect("declared StepFun route must resolve");
-            if entry != "step-plan" || model != "step-5-preview" {
+            if credential == "plan-key" {
+                assert_eq!(
+                    profiles, route_profiles,
+                    "a plan model must use the shared route profiles for {entry}/{model}"
+                );
+            } else if model != "step-5" {
                 assert_eq!(
                     profiles, standard,
                     "unexpected usage override for {entry}/{model}"
@@ -203,7 +237,15 @@ fn stepfun_cumulative_profile_is_limited_to_observed_route() {
             assert_eq!(body.update_kind, vulcan_ai_contract::UsageUpdateKind::Final);
             // Explicit overrides retain their proven wire contract when the baseline gains optional fields.
             // 默认配置新增可选字段时，显式覆盖仍保留已经验证的线协议契约。
-            let record = serde_json::json!({"usage":{"prompt_tokens":100,"prompt_tokens_details":{"cached_tokens":40},"completion_tokens":20,"completion_tokens_details":{"reasoning_tokens":5},"total_tokens":120}});
+            let record = serde_json::json!({
+                "usage": {
+                    "prompt_tokens": 100,
+                    "prompt_tokens_details": {"cached_tokens": 40, "cache_write_tokens": 10},
+                    "completion_tokens": 20,
+                    "completion_tokens_details": {"reasoning_tokens": 5},
+                    "total_tokens": 120
+                }
+            });
             let actual = body
                 .extract(vulcan_llm_core::UsageRecordKind::JsonBody, &record)
                 .unwrap()
@@ -216,6 +258,8 @@ fn stepfun_cumulative_profile_is_limited_to_observed_route() {
                 .usage;
             assert_eq!(actual.input_tokens, expected.input_tokens);
             assert_eq!(actual.uncached_input_tokens, expected.uncached_input_tokens);
+            assert_eq!(actual.cache_read_tokens, expected.cache_read_tokens);
+            assert_eq!(actual.cache_write_tokens, expected.cache_write_tokens);
             assert_eq!(actual.output_tokens, expected.output_tokens);
             assert_eq!(actual.reasoning_tokens, expected.reasoning_tokens);
             assert_eq!(actual.total_tokens, expected.total_tokens);

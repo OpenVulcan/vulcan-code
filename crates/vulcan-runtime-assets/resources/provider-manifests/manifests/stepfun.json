@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "stepfun",
-  "revision": 7,
-  "published_at": "2026-11-24T11:50:55Z",
+  "revision": 9,
+  "published_at": "2026-12-01T14:23:16Z",
   "engine_contract": {
     "minimum_manifest_engine": 7,
     "required_protocol_profiles": [
@@ -64,6 +64,10 @@
           {
             "model_id": "step-3.5-flash",
             "display_name": "Step 3.5 Flash"
+          },
+          {
+            "model_id": "step-5",
+            "display_name": "Step 5"
           },
           {
             "model_id": "step-5-preview",
@@ -150,6 +154,10 @@
             "display_name": "Step 3.5 Flash"
           },
           {
+            "model_id": "step-5",
+            "display_name": "Step 5"
+          },
+          {
             "model_id": "step-5-preview",
             "display_name": "Step 5 Preview"
           }
@@ -182,7 +190,10 @@
               "reference_policy": "any"
             }
           ],
-          "usage_profile_refs": [],
+          "usage_profile_refs": [
+            "stepfun.step-plan.chat.body.v1",
+            "stepfun.step-plan.chat.sse.cumulative.v1"
+          ],
           "request_profile_refs": [
             "stepfun.chat.sampling.v1"
           ],
@@ -228,6 +239,10 @@
           {
             "model_id": "step-3.5-flash",
             "display_name": "Step 3.5 Flash"
+          },
+          {
+            "model_id": "step-5",
+            "display_name": "Step 5"
           },
           {
             "model_id": "step-5-preview",
@@ -314,6 +329,10 @@
             "display_name": "Step 3.5 Flash"
           },
           {
+            "model_id": "step-5",
+            "display_name": "Step 5"
+          },
+          {
             "model_id": "step-5-preview",
             "display_name": "Step 5 Preview"
           }
@@ -346,7 +365,10 @@
               "reference_policy": "any"
             }
           ],
-          "usage_profile_refs": [],
+          "usage_profile_refs": [
+            "stepfun.step-plan.chat.body.v1",
+            "stepfun.step-plan.chat.sse.cumulative.v1"
+          ],
           "request_profile_refs": [
             "stepfun.chat.sampling.v1"
           ],
@@ -506,6 +528,36 @@
       "provenance_ref": "https://platform.stepfun.com/docs/zh/guides/models/step-3.5-flash"
     },
     {
+      "rule_id": "step-5",
+      "display_name": "Step 5",
+      "scope": {
+        "service_entry_ids": [],
+        "credential_profile_ids": []
+      },
+      "matcher": {
+        "kind": "exact",
+        "value": "step-5"
+      },
+      "core_model_ref": "step-5",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "structured_output": "json_schema",
+        "prompt_cache": {
+          "provider_default_behavior": "StepFun automatically caches repeated prompt prefixes.",
+          "supports_managed_explicit": false
+        },
+        "evidence_revision": "stepfun.step-5.2026-12-01"
+      },
+      "provenance_ref": "https://platform.stepfun.com/docs/zh/guides/models/step-5",
+      "usage_profile_refs": [
+        "stepfun.step-plan.chat.body.v1",
+        "stepfun.step-plan.chat.sse.cumulative.v1"
+      ]
+    },
+    {
       "rule_id": "step-5-preview",
       "display_name": "Step 5 Preview",
       "scope": {
@@ -527,35 +579,6 @@
         "evidence_revision": "stepfun.step-5-preview-model-docs.2026-09-20"
       },
       "provenance_ref": "https://platform.stepfun.com/docs/zh/guides/models/step-5-preview"
-    },
-    {
-      "rule_id": "step-5-preview-step-plan-usage",
-      "display_name": "Step 5 Preview",
-      "scope": {
-        "service_entry_ids": [
-          "step-plan"
-        ],
-        "credential_profile_ids": []
-      },
-      "matcher": {
-        "kind": "exact",
-        "value": "step-5-preview"
-      },
-      "core_model_ref": "step-5-preview",
-      "supported_protocols": [
-        "openai-chat-completions.v1"
-      ],
-      "selected_protocol": "openai-chat-completions.v1",
-      "capabilities": {
-        "structured_output": "json_schema",
-        "provider_native_tools": [],
-        "evidence_revision": "stepfun.step-5-preview-model-docs.2026-09-20"
-      },
-      "provenance_ref": "https://platform.stepfun.com/docs/zh/guides/models/step-5-preview",
-      "usage_profile_refs": [
-        "stepfun.step-plan.chat.body.v1",
-        "stepfun.step-plan.chat.sse.cumulative.v1"
-      ]
     }
   ],
   "usage_profiles": [
@@ -564,7 +587,7 @@
       "description": "Retain the standard final Chat JSON-body usage contract.",
       "payload": {
         "profile_id": "stepfun.step-plan.chat.body.v1",
-        "revision": 1,
+        "revision": 2,
         "record_kind": "json_body",
         "update_kind": "final",
         "required_pointer": "/usage",
@@ -580,6 +603,13 @@
             "field": "cache_read_tokens",
             "pointers": [
               "/usage/prompt_tokens_details/cached_tokens"
+            ],
+            "encoding": "unsigned_integer"
+          },
+          {
+            "field": "cache_write_tokens",
+            "pointers": [
+              "/usage/prompt_tokens_details/cache_write_tokens"
             ],
             "encoding": "unsigned_integer"
           },
@@ -626,10 +656,10 @@
     },
     {
       "profile_id": "stepfun.step-plan.chat.sse.cumulative.v1",
-      "description": "Step Plan step-5-preview reports cumulative usage in unfinished SSE chunks; verified by the 2026-09-25 captured prefix.",
+      "description": "Read StepFun Chat usage frames as cumulative snapshots, including a terminal usage-only frame.",
       "payload": {
         "profile_id": "stepfun.step-plan.chat.sse.cumulative.v1",
-        "revision": 1,
+        "revision": 2,
         "record_kind": "sse_event",
         "update_kind": "snapshot",
         "required_pointer": "/usage",
@@ -645,6 +675,13 @@
             "field": "cache_read_tokens",
             "pointers": [
               "/usage/prompt_tokens_details/cached_tokens"
+            ],
+            "encoding": "unsigned_integer"
+          },
+          {
+            "field": "cache_write_tokens",
+            "pointers": [
+              "/usage/prompt_tokens_details/cache_write_tokens"
             ],
             "encoding": "unsigned_integer"
           },
@@ -822,6 +859,14 @@
   "provenance": {
     "status": "verified",
     "sources": [
+      {
+        "url": "https://platform.stepfun.com/docs/zh/guides/models/step-5",
+        "note": "Step 5 model ID, modalities, reasoning levels, structured output and automatic prompt caching."
+      },
+      {
+        "url": "https://platform.stepfun.ai/docs/en/guides/models/step-5",
+        "note": "International Step 5 model specifications. On 2026-12-01 the international Step Plan models endpoint reported 1,024,000 input and 64,000 output tokens; a live chat stream included a final usage-only frame."
+      },
       {
         "url": "https://platform.stepfun.com/docs/zh/step-plan/integrations/reasoning-api",
         "note": "Official Step Plan Chat endpoint, supported model IDs, and reasoning controls; the Plan Files endpoint is not declared."

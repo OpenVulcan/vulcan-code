@@ -2870,7 +2870,7 @@
     {
       "key": "qwen3.5-flash",
       "aliases": [],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -2890,7 +2890,7 @@
     {
       "key": "qwen3.5-plus",
       "aliases": [],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -2912,7 +2912,7 @@
       "aliases": [
         "qwen: qwen3.6 flash"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text"
@@ -2954,7 +2954,7 @@
       "aliases": [
         "qwen/qwen3.6-plus"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -2996,7 +2996,7 @@
       "aliases": [
         "qwen/qwen3.7-max"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "text"
       ],
@@ -3013,7 +3013,7 @@
     {
       "key": "qwen3.7-max-2026-06-08",
       "aliases": [],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -3035,7 +3035,7 @@
       "aliases": [
         "qwen/qwen3.7-plus"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -3087,7 +3087,7 @@
     {
       "key": "qwen3.8-2.4t-a95b",
       "aliases": [],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "text"
       ],
@@ -3108,7 +3108,7 @@
       "aliases": [
         "qwen/qwen3.8-27b"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text"
@@ -3129,7 +3129,7 @@
       "aliases": [
         "qwen/qwen3.8-flash"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -3150,7 +3150,7 @@
       "aliases": [
         "qwen/qwen3.8-max"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -3174,7 +3174,7 @@
         "qwen3.8-max-2026-09-02",
         "qwen: qwen3.8 max (0902)"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text"
@@ -3193,7 +3193,7 @@
     {
       "key": "qwen3.8-omni-flash",
       "aliases": [],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "audio",
         "image",
@@ -3218,7 +3218,7 @@
       "aliases": [
         "qwen4.0-max-preview"
       ],
-      "context_window": 1000000,
+      "context_window": 983616,
       "input_modalities": [
         "image",
         "text",
@@ -3353,6 +3353,31 @@
         "low",
         "medium",
         "high"
+      ]
+    },
+    {
+      "key": "step-5",
+      "aliases": [
+        "stepfun/step-5"
+      ],
+      "context_window": 1024000,
+      "input_modalities": [
+        "image",
+        "text",
+        "video"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 64000,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
       ]
     },
     {

@@ -56,3 +56,13 @@
 两条线路均使用各自连接的 Step Plan Key 进行 Bearer 认证。国内字段约定见[阶跃星辰用量查询文档](https://platform.stepfun.com/docs/zh/step-plan/usage)。两个地区均通过 Vulcan Code 的 `PublicAiRuntime::query_connection_usage` 以真实订阅账号验证，返回 `schema_version = 1`。
 
 清单修订 7 为这两个入口的 `plan-key` 声明同一种账号用量查询。客户端按 `plan.name` 展示套餐，将 `quota.credit_buckets` 中每笔额度独立保存为 Credit，使用整数字符串精确计算总额减剩余额度。卡片仅在上游提供重置时间时显示重置，单独显示额度到期时间。该接口提供账号额度快照；前文的 SSE 指标属于单次模型调用。
+
+## Step 5 正式版流式用量（2026-12-01）
+
+国内及国际的 Chat Completions 文档均给出 `step-5` 的流式累计用量示例。Vulcan Code 在两个地区的标准 API 和 Step Plan 入口为正式版选择相同的累计用量解析。预览版仍按上面的实测入口选择解析配置。[国内 Chat 文档](https://platform.stepfun.com/docs/zh/api-reference/chat/chat-completion-create) · [国际 Chat 文档](https://platform.stepfun.ai/docs/en/api-reference/chat/chat-completion-create)
+
+国际 Step Plan 的一次实际流式请求返回 `OK`。初始化帧、文本帧和 `finish_reason=stop` 帧的用量均为零，随后 `choices=[]` 的独立帧报告输入 26、输出 3、合计 29，其中推理 1、缓存命中 0，最后收到 `[DONE]`。脱敏样本 `stepfun-step5-international-plan.sse` 保留帧序与计数，供离线重放。其余三个入口的协议依据为官方文档。
+
+## 国内及国际 Step Plan 的 Chat 用量解析（修订 9）
+
+两个套餐入口在 Chat Completions 协议路由上共用用量配置，覆盖目录模型与绑定该路由的手动模型。SSE 用量按累计快照合并，终态继续由 Chat 解码器判断。响应只在末尾给出一帧用量时，该帧就是唯一快照。非流式 JSON 继续使用最终用量语义。两种配置都保留标准 Chat 已接收的可选缓存写入字段。标准 API 对正式版 Step 5 的累计用量规则沿用同一份用量配置。
