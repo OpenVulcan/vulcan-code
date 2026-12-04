@@ -17,6 +17,7 @@ use crate::provider_config::ProviderConfigurationFile;
 use async_stream::stream;
 use futures_util::{Stream, StreamExt};
 use std::time::Duration;
+use vulcan_provider_adapters::ChatGptPlanTurnRouting;
 
 /// Workbench-facing stream delta flush cadence used to avoid repainting the full workbench for every provider token.
 /// 面向工作台的流式增量刷新节奏，用于避免每个 Provider token 都触发整窗重绘。
@@ -154,6 +155,21 @@ pub(crate) fn drive_runtime_stream_provider_loop(
             }
         };
         let preparation = launch.preparation;
+        // Keep the same routing scope across tool continuations, retries, and host handoffs
+        // as long as the admitted turn keeps its exact frozen route.
+        // 已准入回合保持精确冻结路由时，工具续接、重试及宿主交接共用同一路由作用域。
+        let chatgpt_plan_turn_routing = preparation
+            .model_blueprint
+            .frozen_selection
+            .as_ref()
+            .and_then(|selection| {
+                ChatGptPlanTurnRouting::for_turn(
+                    &selection.route,
+                    &preparation.model_blueprint.model_id,
+                    &session_id.to_string(),
+                    launch.retained_chatgpt_plan_turn_routing,
+                )
+            });
         let active_agent = launch.active_agent;
         let task_runtime = launch.task_runtime;
         let tools_manager = launch.tools_manager;
@@ -209,6 +225,7 @@ pub(crate) fn drive_runtime_stream_provider_loop(
             tools_manager,
             resolved_tool_definitions,
             public_ai_runtime,
+            chatgpt_plan_turn_routing.clone(),
             prompt_intervention,
         );
 
@@ -302,9 +319,10 @@ pub(crate) fn drive_runtime_stream_provider_loop(
             return;
         }
 
-        if let Some((conversation_state, reason, provider_request_continuation)) =
+        if let Some((conversation_state, reason, mut provider_request_continuation)) =
             stream_state.take_context_compaction_required()
         {
+            provider_request_continuation.chatgpt_plan_turn_routing = chatgpt_plan_turn_routing;
             yield Box::new(ExecutionStreamEvent::ContextCompactionRequired {
                 session_id,
                 conversation_state,
@@ -314,9 +332,10 @@ pub(crate) fn drive_runtime_stream_provider_loop(
             return;
         }
 
-        if let Some((conversation_state, reason, provider_request_continuation)) =
+        if let Some((conversation_state, reason, mut provider_request_continuation)) =
             stream_state.take_context_compaction_policy_refresh_required()
         {
+            provider_request_continuation.chatgpt_plan_turn_routing = chatgpt_plan_turn_routing;
             yield Box::new(ExecutionStreamEvent::ContextCompactionPolicyRefreshRequired {
                 session_id,
                 conversation_state,
@@ -326,9 +345,10 @@ pub(crate) fn drive_runtime_stream_provider_loop(
             return;
         }
 
-        if let Some((conversation_state, reason, provider_request_continuation)) =
+        if let Some((conversation_state, reason, mut provider_request_continuation)) =
             stream_state.take_provider_route_switch_required()
         {
+            provider_request_continuation.chatgpt_plan_turn_routing = chatgpt_plan_turn_routing;
             yield Box::new(ExecutionStreamEvent::ProviderRouteSwitchRequired {
                 session_id,
                 conversation_state,

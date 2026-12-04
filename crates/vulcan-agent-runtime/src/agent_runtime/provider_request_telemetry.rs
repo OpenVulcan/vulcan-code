@@ -891,6 +891,7 @@ impl ProviderRequestTelemetryTracker {
             String::from("Provider request continuation has no initialized telemetry context.")
         })?;
         Ok(ExecutionProviderRequestContinuation {
+            chatgpt_plan_turn_routing: None,
             logical_request_id: context.execution_id.clone(),
             logical_turn_id: context.turn_id.clone(),
             next_provider_attempt_index: self.next_attempt_index,
@@ -2732,6 +2733,7 @@ mod tests {
         // continuation is the exact identity emitted by the previous telemetry tracker.
         // continuation 是前一个遥测跟踪器发出的精确身份。
         let continuation = ExecutionProviderRequestContinuation {
+            chatgpt_plan_turn_routing: None,
             logical_request_id: String::from("logical-request-a"),
             logical_turn_id: Some(String::from("logical-turn-a")),
             next_provider_attempt_index: 5,
@@ -2763,6 +2765,7 @@ mod tests {
         // continuation deliberately conflicts with the claimed snapshot source.
         // continuation 刻意与已领取快照来源产生冲突。
         let continuation = ExecutionProviderRequestContinuation {
+            chatgpt_plan_turn_routing: None,
             logical_request_id: String::from("host-request"),
             logical_turn_id: Some(String::from("host-turn")),
             next_provider_attempt_index: 3,
@@ -2826,6 +2829,7 @@ mod tests {
                 .next_request_continuation_identity()
                 .expect("closed request should expose continuation identity"),
             ExecutionProviderRequestContinuation {
+                chatgpt_plan_turn_routing: None,
                 logical_request_id: String::from("logical-request-a"),
                 logical_turn_id: Some(String::from("logical-turn-a")),
                 next_provider_attempt_index: 5,

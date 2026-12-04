@@ -1,6 +1,7 @@
 //! Validated provider authentication, application identity, and handshake headers.
 //! 已校验的供应商认证、应用身份与握手请求头。
 
+use super::chatgpt_plan_turn::{SESSION_ID_HEADER, TURN_STATE_HEADER};
 use super::failure::{ProviderExecutionFailure, pre_dispatch_failure};
 use super::route::{ProviderExecutionRoute, route_uses_native_codex_responses};
 use crate::{
@@ -297,9 +298,22 @@ pub(crate) fn execution_headers(
             HeaderValue::from_static("true"),
         );
     }
-    // Session projection is last so every already materialized host or provider header can win.
-    // 会话投影最后执行，确保所有已经生成的宿主或供应商请求头优先保留。
+    // A manifest-declared session header cannot replace any projected header.
+    // 清单声明的会话请求头不得替换任何已投影的请求头。
     inject_session_header(&mut headers, route, session_id)?;
+    if crate::is_openai_chatgpt_plan(&route.connection.provider_id, &route.entry.id) {
+        // These headers belong to the host's ChatGPT Plan session and admitted turn.
+        // 这两个请求头归宿主持有的 ChatGPT 套餐会话和已准入回合所有。
+        headers.remove(TURN_STATE_HEADER);
+        if let Some(session_id) = session_id {
+            // session_header is the exact stable ID supplied by the conversation owner.
+            // session_header 是会话所有者提供的精确稳定标识。
+            let session_header = HeaderValue::from_str(session_id).map_err(|_| {
+                pre_dispatch_failure("Session identifier contains invalid header characters.")
+            })?;
+            headers.insert(SESSION_ID_HEADER, session_header);
+        }
+    }
     Ok(headers)
 }
 

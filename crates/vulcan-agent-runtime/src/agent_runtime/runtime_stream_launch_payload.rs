@@ -40,6 +40,10 @@ pub(crate) enum RuntimeStreamTurnStartMode {
 /// Launch payload that captures everything the outer runtime stream needs after preparation and bootstrap have both succeeded.
 /// 捕获准备阶段与启动阶段都成功后外层运行时流所需全部内容的启动载荷。
 pub struct RuntimeStreamLaunch {
+    /// Optional routing from the in-process continuation of the admitted turn.
+    /// 来自已准入回合进程内续接的可选路由状态。
+    pub(crate) retained_chatgpt_plan_turn_routing:
+        Option<Arc<vulcan_provider_adapters::ChatGptPlanTurnRouting>>,
     /// Shared runtime context registered for spawn-agent child launches while this provider loop is alive.
     /// 当前 Provider 循环存活期间为 spawn_agent 子代理启动注册的共享运行时上下文。
     pub(crate) task_execution_context: Option<TaskExecutionRuntimeContext>,
@@ -137,6 +141,10 @@ pub(crate) fn build_runtime_stream_launch_payload(
     // streamResolvedTools 在工具定义移入启动载荷前冻结解析器能力。
     let stream_resolved_tools = bootstrap.resolved_tool_definitions.clone();
     Ok(RuntimeStreamLaunch {
+        retained_chatgpt_plan_turn_routing: request
+            .provider_request_continuation
+            .as_ref()
+            .and_then(|continuation| continuation.chatgpt_plan_turn_routing.clone()),
         task_execution_context,
         session_id: request.session_id,
         effective_prompt,

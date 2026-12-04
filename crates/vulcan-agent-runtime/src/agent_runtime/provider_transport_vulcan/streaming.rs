@@ -382,7 +382,11 @@ impl VulcanStreamingProviderAdapter for VulcanPublicContractAdapter {
             public.clone(),
             secret,
             execution_id,
-            vulcan_provider_adapters::ProviderDispatchObservation { trace, context },
+            vulcan_provider_adapters::ProviderDispatchObservation {
+                trace,
+                context,
+                chatgpt_plan_turn_routing: self.chatgpt_plan_turn_routing.clone(),
+            },
             dispatch_lease,
         );
         let mut trace_processing_failure =

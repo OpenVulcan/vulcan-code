@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
 use vulcan_ai_contract::AiStreamEvent;
@@ -59,8 +60,8 @@ pub(super) enum ProviderWireRequestCaptureTarget {
     Trace(oneshot::Sender<ProviderWireRequestTraceDispatch>),
 }
 
-/// Owns the optional request and response capture endpoints for one physical execution.
-/// 持有一次真实执行可选的请求与响应捕获端点。
+/// Owns the optional routing context and capture endpoints for one physical execution.
+/// 持有一次真实执行可选的路由上下文与捕获端点。
 pub(super) struct ProviderWireCaptureTargets {
     /// Optional host lease held through the initial transport handoff.
     /// 保持到初次传输交接完成的可选宿主租约。
@@ -74,6 +75,9 @@ pub(super) struct ProviderWireCaptureTargets {
     /// Observes the encoded context at the initial send boundary, independently of disk traces.
     /// 在初次发送边界观察编码后的上下文，独立于磁盘追踪。
     pub(super) context: Option<ProviderRequestContextObserver>,
+    /// In-memory routing scope shared by physical requests of the current ChatGPT Plan turn.
+    /// 当前 ChatGPT 套餐回合内真实请求共享的内存路由作用域。
+    pub(super) chatgpt_plan_turn_routing: Option<Arc<super::ChatGptPlanTurnRouting>>,
 }
 
 /// Receives the exact encoded body, its request credential and dispatch time once per send attempt.
@@ -81,8 +85,8 @@ pub(super) struct ProviderWireCaptureTargets {
 pub type ProviderRequestContextObserver =
     Box<dyn FnOnce(&Value, &super::CredentialExecutionSecret, i64) + Send>;
 
-/// Optional diagnostics attached to the same physical transport dispatch.
-/// 附属于同一次物理传输分派的可选诊断。
+/// Optional routing context and diagnostics attached to one physical transport dispatch.
+/// 附属于一次物理传输分派的可选路由上下文与诊断。
 #[derive(Default)]
 pub struct ProviderDispatchObservation {
     /// Existing optional paired disk trace channels.
@@ -94,6 +98,9 @@ pub struct ProviderDispatchObservation {
     /// Optional observer for the latest context displayed by the local UI.
     /// 用于本地界面展示最新上下文的可选观察器。
     pub context: Option<ProviderRequestContextObserver>,
+    /// Routing scope owned by the admitted ChatGPT Plan turn.
+    /// 由已准入 ChatGPT 套餐回合持有的路由作用域。
+    pub chatgpt_plan_turn_routing: Option<Arc<super::ChatGptPlanTurnRouting>>,
 }
 
 /// Carries the raw HTTP response bytes observed before SSE framing and protocol decoding.

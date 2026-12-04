@@ -2539,6 +2539,7 @@ mod standalone_compaction_tests {
                     .expect("the fixture preparation must derive a telemetry context"),
             );
         RuntimeStreamLaunch {
+            retained_chatgpt_plan_turn_routing: None,
             task_execution_context: None,
             session_id: preparation.session_id,
             effective_prompt: String::from("summarize the child request context"),

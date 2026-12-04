@@ -1786,6 +1786,7 @@ fn detached_project_directory_refresh_preserves_exact_child_request() {
     );
     let context = TaskExecutionRuntimeContext::new(config, Arc::new(foundation), None, request);
     let continuation = ExecutionProviderRequestContinuation {
+        chatgpt_plan_turn_routing: None,
         logical_request_id: "same-request".into(),
         logical_turn_id: Some("same-turn".into()),
         next_provider_attempt_index: 1,

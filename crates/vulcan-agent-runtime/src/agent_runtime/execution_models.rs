@@ -181,6 +181,10 @@ pub struct ExecutionKnowledgeAccessContext {
 /// 跨一次宿主拥有的流重启保留的精确逻辑 Provider 请求身份。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecutionProviderRequestContinuation {
+    /// In-memory HTTP routing retained when the same turn resumes its frozen ChatGPT Plan route.
+    /// 同一回合在冻结的 ChatGPT 套餐线路续接时保留的内存 HTTP 路由状态。
+    pub chatgpt_plan_turn_routing:
+        Option<std::sync::Arc<vulcan_provider_adapters::ChatGptPlanTurnRouting>>,
     /// Stable logical Provider request identifier shared by every physical attempt.
     /// 由全部物理尝试共享的稳定逻辑 Provider 请求标识。
     pub logical_request_id: String,

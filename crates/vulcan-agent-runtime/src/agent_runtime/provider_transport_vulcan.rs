@@ -17,8 +17,8 @@ use vulcan_core::types::{
     CoreError as VulcanCoreError, ProviderPromptLayers as CoreProviderPromptLayers,
 };
 use vulcan_provider_adapters::{
-    ProviderExecutionClient, ProviderExecutionCredentialLease, ProviderExecutionRoute,
-    ResolvedPublicAiExecution,
+    ChatGptPlanTurnRouting, ProviderExecutionClient, ProviderExecutionCredentialLease,
+    ProviderExecutionRoute, ResolvedPublicAiExecution,
 };
 use vulcan_session_core::v1::context::LockedBaselineProjection;
 
@@ -80,6 +80,7 @@ pub(crate) fn execute_vulcan_public_stream(
     request: ProviderTransportExecutionRequest,
     resolved: ResolvedPublicAiExecution,
     reasoning_effort: Option<ReasoningEffort>,
+    chatgpt_plan_turn_routing: Option<std::sync::Arc<ChatGptPlanTurnRouting>>,
 ) -> ProviderDeltaStream {
     // Share the same resolved execution with V1 preparation instead of reconstructing a second route or policy.
     // 与V1准备共享同一已解析执行，不重建第二条路线或策略。
@@ -112,6 +113,7 @@ pub(crate) fn execute_vulcan_public_stream(
                 cache_scope_id.clone(),
                 resolved.credential.clone(),
                 resolved.client.clone(),
+                chatgpt_plan_turn_routing.clone(),
                 adapter_inputs.provider_tool_definitions,
                 resolved.model.capabilities.provider_native_tools.clone(),
                 output_token_limit,
@@ -165,6 +167,9 @@ pub(crate) struct VulcanPublicContractAdapter {
     /// Shared public-contract execution client.
     /// 共享公共契约执行客户端。
     client: ProviderExecutionClient,
+    /// ChatGPT Plan routing scope shared with replacement adapters during retries.
+    /// ChatGPT 套餐回合路由作用域，重试时与替代适配器共享。
+    chatgpt_plan_turn_routing: Option<std::sync::Arc<ChatGptPlanTurnRouting>>,
     /// Model-visible host tool definitions.
     /// 模型可见的宿主工具定义。
     tools: Vec<ToolDefinition>,
@@ -236,6 +241,8 @@ impl VulcanPublicContractAdapter {
     /// `model_parameters` 在分派前解析；`live_sender` 将工具构造投影到 WebUI。
     /// `media_execution` retains this exact resolved route, model, credential lease and media policy for V1 preparation.
     /// `media_execution`为V1准备保留本精确已解析路线、模型、凭据租约和媒体策略。
+    /// `chatgpt_plan_turn_routing` retains HTTP routing across attempts of the admitted turn.
+    /// `chatgpt_plan_turn_routing` 跨已准入回合的各次尝试保留 HTTP 路由。
     ///
     /// # Returns
     /// 返回值
@@ -248,6 +255,7 @@ impl VulcanPublicContractAdapter {
         cache_scope_id: String,
         credential: ProviderExecutionCredentialLease,
         client: ProviderExecutionClient,
+        chatgpt_plan_turn_routing: Option<std::sync::Arc<ChatGptPlanTurnRouting>>,
         tools: Vec<ProviderToolDefinition>,
         provider_native_tools: Vec<NativeToolKind>,
         output_token_limit: u64,
@@ -283,6 +291,7 @@ impl VulcanPublicContractAdapter {
             cache_scope_id,
             credential,
             client,
+            chatgpt_plan_turn_routing,
             tools: public_tools,
             tool_sources,
             provider_native_tools,

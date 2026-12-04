@@ -18,6 +18,7 @@ use vulcan_llm_core::{
     OPENAI_CODEX_RESPONSES_PROFILE_ID, OPENAI_RESPONSES_PROFILE_ID, ProtocolRegistry,
 };
 
+mod chatgpt_plan_turn;
 mod usage_accounting;
 
 /// Verify missing media types and terminal events through the two subscription HTTP routes.
@@ -320,6 +321,7 @@ async fn http_wire_request_capture_matches_dispatched_api_body() {
             context: Some(Box::new(move |body, _, _| {
                 let _ = context_sender.send(body.clone());
             })),
+            chatgpt_plan_turn_routing: None,
         },
         Some(dispatch_lease),
     );

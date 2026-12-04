@@ -1055,6 +1055,12 @@ OpenAI ChatGPT 套餐由账号发现结果决定模型可见范围。已核对�
 作用域内的精确模型规则引用核心模型清单。符合本地内联预算的图片及文件随 Responses 请求发送；该入口不声明
 独立的 Files API 上传通道。变更套餐模型或附件协议时核对 [OpenAI 套餐预览限制](https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations)。
 
+ChatGPT 套餐 HTTP/SSE 由宿主将稳定会话标识投影为 `session-id`。已准入回合收到的首个有效
+`x-codex-turn-state` 响应头只保存在内存，同一冻结路线上的工具续接、重试和宿主流重建均原样回传。
+新回合及会话、账号、路由或模型变化时重新获取。请求继续携带完整 `input`，追踪中的路由值脱敏。
+协议变更时核对 [Codex 会话缓存路由](https://github.com/openai/codex/pull/44862)
+与 [Codex 回合路由实现](https://github.com/openai/codex/blob/main/codex-rs/core/src/client.rs)。
+
 `model_rules[].codex_behavior` 是精确模型规则拥有的封闭契约，只能用于
 `openai-codex-responses.v1`。它冻结 wire 方言、补丁/终端/搜索工具形态、并行调用、
 图片细节、verbosity、多智能体版本、说明注入、Node 审核、压缩哈希、工具输出截断

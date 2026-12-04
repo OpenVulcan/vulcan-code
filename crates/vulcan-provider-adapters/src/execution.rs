@@ -1,6 +1,7 @@
 //! Shared provider execution client, stable exports, and declared transport dispatch.
 //! 共用供应商执行客户端、稳定导出与已声明传输分派。
 
+mod chatgpt_plan_turn;
 mod failure;
 mod framing;
 mod http_transport;
@@ -22,6 +23,7 @@ mod wire_capture;
 #[cfg(test)]
 pub(crate) mod test_support;
 
+pub use chatgpt_plan_turn::ChatGptPlanTurnRouting;
 pub use failure::ProviderExecutionFailure;
 pub use failure::{
     REASONING_REPLAY_UNREPLAYABLE_MESSAGE, REASONING_REPLAY_UNREPLAYABLE_SUBCATEGORY,
@@ -264,6 +266,7 @@ impl ProviderExecutionClient {
                 request: None,
                 response: None,
                 context: None,
+                chatgpt_plan_turn_routing: None,
             },
         )
     }
@@ -303,6 +306,7 @@ impl ProviderExecutionClient {
                 )),
                 response: None,
                 context: None,
+                chatgpt_plan_turn_routing: None,
             },
         )
     }
@@ -342,6 +346,7 @@ impl ProviderExecutionClient {
                 )),
                 response: Some(wire_response_capture),
                 context: None,
+                chatgpt_plan_turn_routing: None,
             },
         )
     }
@@ -374,6 +379,7 @@ impl ProviderExecutionClient {
                 response,
                 dispatch_lease,
                 context: observation.context,
+                chatgpt_plan_turn_routing: observation.chatgpt_plan_turn_routing,
             },
         )
     }

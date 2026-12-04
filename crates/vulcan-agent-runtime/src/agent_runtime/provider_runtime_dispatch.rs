@@ -285,6 +285,7 @@ pub(crate) fn execute_provider_prompt_stream(
     tools_manager: VulcanToolsManager,
     resolved_tools: Vec<ResolvedToolDefinition>,
     public_ai_runtime: Option<Arc<vulcan_provider_adapters::PublicAiRuntime>>,
+    chatgpt_plan_turn_routing: Option<Arc<vulcan_provider_adapters::ChatGptPlanTurnRouting>>,
     prompt_intervention: Option<RuntimePromptIntervention>,
 ) -> ProviderDeltaStream {
     let Some(public_ai_runtime) = public_ai_runtime else {
@@ -447,6 +448,7 @@ pub(crate) fn execute_provider_prompt_stream(
                 transport_request,
                 public_execution,
                 reasoning_effort,
+                chatgpt_plan_turn_routing,
             );
         while let Some(delta) = provider_stream.next().await {
             yield delta.map_err(|error| {

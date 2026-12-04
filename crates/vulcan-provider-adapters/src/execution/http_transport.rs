@@ -54,6 +54,7 @@ impl ProviderExecutionClient {
                 response: wire_response_capture,
                 dispatch_lease,
                 mut context,
+                chatgpt_plan_turn_routing,
             } = wire_captures;
             // wireRequestCapture remains available until the HTTP request is ready for dispatch.
             // wireRequestCapture 保留到 HTTP 请求准备分派时使用。
@@ -85,13 +86,23 @@ impl ProviderExecutionClient {
                 .map_err(llm_core_protocol_failure)
                 .inspect_err(|failure| wire_response_capture.observe_failure("dispatch", failure))?;
             let url = route.request_url(encoded.path.as_str());
-            let headers = execution_headers(
+            // Only the exact admitted session and route may reuse the upstream routing value.
+            // 仅精确匹配的已准入会话与路由可使用上游路由值。
+            let chatgpt_plan_turn_routing = chatgpt_plan_turn_routing.filter(|routing| {
+                routing.matches_request(&route, &request.model_id, request.cache_scope_id.as_deref())
+            });
+            // headers carries the final projected request headers and any learned turn state.
+            // headers 持有最终投影的请求头及已取得的回合状态。
+            let mut headers = execution_headers(
                 &route,
                 &encoded.headers,
                 &secret,
                 request.cache_scope_id.as_deref(),
             )
                 .inspect_err(|failure| wire_response_capture.observe_failure("dispatch", failure))?;
+            if let Some(routing) = &chatgpt_plan_turn_routing {
+                routing.apply(&mut headers);
+            }
             // The capture contains the exact body and the final headers after transport projection.
             // 捕获内容包含精确正文以及完成传输投影后的最终请求头。
             // Enforce the local bound before request capture can clone the final JSON.
@@ -277,6 +288,11 @@ impl ProviderExecutionClient {
                     .inspect_err(|failure| {
                         wire_response_capture.observe_failure("headers", failure);
                     })?;
+            }
+            // Capture from accepted response headers before the stream can yield tool work.
+            // 在响应流产出工具工作前，从已接受的响应头捕获状态。
+            if let Some(routing) = &chatgpt_plan_turn_routing {
+                routing.observe(response.headers());
             }
             let mut decoder = client
                 .protocols
