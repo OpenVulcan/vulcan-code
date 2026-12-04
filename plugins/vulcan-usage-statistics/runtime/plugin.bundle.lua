@@ -27,10 +27,10 @@ END]]
 -- 由 pricing/tools/sync-reference-pricing.mjs 生成。
 local DEFAULT_PRICING_CATALOG = {
     catalog_id = "vulcan.reference.model-pricing",
-    revision = "sha256:e7b62a43c67135cdfca4325ffd40a76c7dd75376ce3c7ff1e01176e8aef14615",
+    revision = "sha256:ac6cfdeb862abec142dbaf30ffb37902bfd1df03aad332536120d1c987052a15",
     currency = "USD",
     matching_strategy = "exact_canonical_model_id",
-    entry_count = 178,
+    entry_count = 180,
     models = {
     ["beam-free"] = { ["inputPerMillion"] = "0", ["outputPerMillion"] = "0", ["cacheReadPerMillion"] = "0", ["cacheWritePerMillion"] = "0" },
     ["claude-fable-5"] = { ["inputPerMillion"] = "10", ["outputPerMillion"] = "50", ["cacheReadPerMillion"] = "1.00", ["cacheWritePerMillion"] = "12.50" },
@@ -108,6 +108,8 @@ local DEFAULT_PRICING_CATALOG = {
     ["gpt-6-sol"] = { ["inputPerMillion"] = "2", ["outputPerMillion"] = "10", ["cacheReadPerMillion"] = "0.20", ["cacheWritePerMillion"] = "2.50", ["contextTiers"] = { { ["aboveInputTokens"] = 272000, ["prices"] = { ["inputPerMillion"] = "4", ["outputPerMillion"] = "15", ["cacheReadPerMillion"] = "0.40", ["cacheWritePerMillion"] = "5" } } } },
     ["gpt-6.1-sol"] = { ["inputPerMillion"] = "2", ["outputPerMillion"] = "10", ["cacheReadPerMillion"] = "0.10", ["cacheWritePerMillion"] = "2.50", ["contextTiers"] = { { ["aboveInputTokens"] = 272000, ["prices"] = { ["inputPerMillion"] = "4", ["outputPerMillion"] = "15", ["cacheReadPerMillion"] = "0.20", ["cacheWritePerMillion"] = "5" } } } },
     ["gpt-6.1-terra"] = { ["inputPerMillion"] = "1", ["outputPerMillion"] = "5", ["cacheReadPerMillion"] = "0.05", ["cacheWritePerMillion"] = "1.25", ["contextTiers"] = { { ["aboveInputTokens"] = 272000, ["prices"] = { ["inputPerMillion"] = "2", ["outputPerMillion"] = "7.50", ["cacheReadPerMillion"] = "0.10", ["cacheWritePerMillion"] = "2.50" } } } },
+    ["gpt-6.2-astra"] = { ["inputPerMillion"] = "8", ["outputPerMillion"] = "40", ["cacheReadPerMillion"] = "0.40", ["cacheWritePerMillion"] = "10", ["contextTiers"] = { { ["aboveInputTokens"] = 272000, ["prices"] = { ["inputPerMillion"] = "16", ["outputPerMillion"] = "60", ["cacheReadPerMillion"] = "0.80", ["cacheWritePerMillion"] = "20" } } } },
+    ["gpt-6.2-sol"] = { ["inputPerMillion"] = "2", ["outputPerMillion"] = "10", ["cacheReadPerMillion"] = "0.10", ["cacheWritePerMillion"] = "2.50", ["contextTiers"] = { { ["aboveInputTokens"] = 272000, ["prices"] = { ["inputPerMillion"] = "4", ["outputPerMillion"] = "15", ["cacheReadPerMillion"] = "0.20", ["cacheWritePerMillion"] = "5" } } } },
     ["grok-3"] = { ["inputPerMillion"] = "3", ["outputPerMillion"] = "15", ["cacheReadPerMillion"] = "0.75", ["cacheWritePerMillion"] = "0" },
     ["grok-3-mini"] = { ["inputPerMillion"] = "0.25", ["outputPerMillion"] = "0.50", ["cacheReadPerMillion"] = "0.075", ["cacheWritePerMillion"] = "0" },
     ["grok-4"] = { ["inputPerMillion"] = "3", ["outputPerMillion"] = "15", ["cacheReadPerMillion"] = "0.75", ["cacheWritePerMillion"] = "0" },

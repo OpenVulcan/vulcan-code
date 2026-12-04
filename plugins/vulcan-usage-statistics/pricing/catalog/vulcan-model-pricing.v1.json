@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "catalogId": "vulcan.reference.model-pricing",
-  "catalogRevision": "sha256:e7b62a43c67135cdfca4325ffd40a76c7dd75376ce3c7ff1e01176e8aef14615",
+  "catalogRevision": "sha256:ac6cfdeb862abec142dbaf30ffb37902bfd1df03aad332536120d1c987052a15",
   "adapterVersion": 2,
   "currencies": [
     "USD",
@@ -1732,6 +1732,58 @@
       ],
       "sources": [
         "https://developers.openai.com/api/docs/models/gpt-6.1-terra"
+      ],
+      "basis": "OpenAI 标准实时参考价，缓存写入采用 30 分钟档。超过 272,000 输入 Token 时整笔请求使用长上下文价。"
+    },
+    {
+      "canonicalModelId": "gpt-6.2-astra",
+      "displayName": "GPT-6.2 Astra",
+      "aliases": [],
+      "prices": {
+        "inputPerMillion": "8",
+        "outputPerMillion": "40",
+        "cacheReadPerMillion": "0.40",
+        "cacheWritePerMillion": "10"
+      },
+      "contextTiers": [
+        {
+          "aboveInputTokens": 272000,
+          "prices": {
+            "inputPerMillion": "16",
+            "outputPerMillion": "60",
+            "cacheReadPerMillion": "0.80",
+            "cacheWritePerMillion": "20"
+          }
+        }
+      ],
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6.2-astra"
+      ],
+      "basis": "OpenAI 标准实时参考价，缓存写入采用 30 分钟档。超过 272,000 输入 Token 时整笔请求使用长上下文价。"
+    },
+    {
+      "canonicalModelId": "gpt-6.2-sol",
+      "displayName": "GPT-6.2 Sol",
+      "aliases": [],
+      "prices": {
+        "inputPerMillion": "2",
+        "outputPerMillion": "10",
+        "cacheReadPerMillion": "0.10",
+        "cacheWritePerMillion": "2.50"
+      },
+      "contextTiers": [
+        {
+          "aboveInputTokens": 272000,
+          "prices": {
+            "inputPerMillion": "4",
+            "outputPerMillion": "15",
+            "cacheReadPerMillion": "0.20",
+            "cacheWritePerMillion": "5"
+          }
+        }
+      ],
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6.2-sol"
       ],
       "basis": "OpenAI 标准实时参考价，缓存写入采用 30 分钟档。超过 272,000 输入 Token 时整笔请求使用长上下文价。"
     },
