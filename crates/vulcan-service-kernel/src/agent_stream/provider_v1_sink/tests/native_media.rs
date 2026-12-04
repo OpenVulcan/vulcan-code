@@ -548,8 +548,8 @@ async fn model_switch_preserves_visible_history_and_tool_results()
     Ok(())
 }
 
-/// Reopens a legacy read and two immutable receipts after the same source path changes.
-/// 重建一次旧版读图和同路径的两次新版回执，并检查每轮投递的像素。
+/// Retains the full encoded prefix on unchanged rereads and uses the latest pixels after overwrite.
+/// 再读未变化图片时保留完整编码前缀，覆盖文件后使用最新像素。
 #[tokio::test]
 async fn native_media_resume_overwritten_image_uses_latest_pixels()
 -> Result<(), Box<dyn std::error::Error>> {
@@ -560,15 +560,21 @@ async fn native_media_resume_overwritten_image_uses_latest_pixels()
     snapshot.items.clear();
     snapshot.sourced_items.clear();
     let mut receipts = Vec::new();
-    // Start with the shipped inline representation, then overwrite once and read the new file twice.
-    // 先恢复发行版内嵌记录，再覆盖同名文件并重复读取新版。
-    for step in 0..3 {
-        if step < 2 {
+    // Retain the previous actual Responses input to check both kinds of unchanged rereads.
+    // 保留上一次实际编码的 Responses input，检查两种未变化图片的重读。
+    let mut previous_input: Option<Vec<serde_json::Value>> = None;
+    // Replay an old inline image, reread it into the catalog, and repeat after overwriting the file.
+    // 先重放旧内嵌图片，再读取同图存入目录，最后覆盖文件并重复读取新版。
+    for (step, repaint) in [Some(false), None, Some(true), None]
+        .into_iter()
+        .enumerate()
+    {
+        if let Some(overwritten) = repaint {
             let canvas = image::RgbImage::from_fn(160, 160, |x, y| {
                 let (x, y) = (x as i32 - 80, y as i32 - 80);
-                if step == 0 && x * x + y * y < 48 * 48 {
+                if !overwritten && x * x + y * y < 48 * 48 {
                     image::Rgb([240, 24, 24])
-                } else if step == 1 && (-53..=48).contains(&y) && x.abs() * 2 <= y + 53 {
+                } else if overwritten && (-53..=48).contains(&y) && x.abs() * 2 <= y + 53 {
                     image::Rgb([15, 50, 240])
                 } else {
                     image::Rgb([255u8, 255, 255])
@@ -579,7 +585,7 @@ async fn native_media_resume_overwritten_image_uses_latest_pixels()
         let bytes = std::fs::read(&path)?;
         let url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&bytes));
         let call_id = format!("read-{step}");
-        let tool_id = ToolCallId::try_new(step + 1)?;
+        let tool_id = ToolCallId::try_new(step as u64 + 1)?;
         let envelope = json!({"$vulcan_native_media_input":1,"text":"Read canvas.png","byte_len":bytes.len(),"upload":null,
             "resource":{"id":"native-media-v1","kind":"image","media_type":"image/png","source_kind":"inline_data","file_name":"canvas.png","resource_path":"canvas.png","url":url}});
         let legacy = ToolPayload::try_new(
@@ -642,12 +648,23 @@ async fn native_media_resume_overwritten_image_uses_latest_pixels()
         let body = serde_json::to_string(&wire.body)?;
         assert_eq!(body.matches("data:image/").count(), 1);
         assert!(body.contains(&url));
+        let input = wire.body["input"].as_array().expect("Responses input");
+        if repaint.is_none() {
+            let previous = previous_input.as_deref().expect("prior encoded request");
+            assert!(input.len() > previous.len());
+            assert!(
+                input.starts_with(previous),
+                "unchanged reread must append its tool receipt without rewriting the preceding Responses input"
+            );
+        }
+        previous_input = Some(input.clone());
     }
-    let [original, overwritten, reread] = receipts.as_slice() else {
-        panic!("expected three reads");
+    let [original, original_reread, overwritten, overwritten_reread] = receipts.as_slice() else {
+        panic!("expected two reads of each image version");
     };
+    assert_eq!(original, original_reread);
     assert_ne!(original.0, overwritten.0);
-    assert_eq!(overwritten, reread);
+    assert_eq!(overwritten, overwritten_reread);
     std::fs::remove_file(path)?;
     assert_eq!(
         native_images::inline_url(

@@ -1748,20 +1748,29 @@ fn rebuild_provider_transport_candidate_with_compaction(
     // 动态层现在位于可靠 SystemContext 历史中，不能再由传输候选重复渲染。
     candidate.dynamic_prompt_layers = ProviderPromptLayers::default();
     candidate.exact_request.model_id = facts.request.model.clone();
-    // Load the catalog once, only if this request actually admits a stored image.
-    // 仅在本次请求接纳已保存图片时读取一次资源目录。
+    // Load the catalog once when restoring pixels or comparing an old inline receipt with a stored one.
+    // 仅在恢复图片字节或比较旧内嵌回执与已保存回执时加载目录，每个请求加载一次。
     let image_catalog = std::cell::OnceCell::new();
+    let find_snapshot = |message_index: usize| {
+        let id = *snapshots
+            .get(&message_index)
+            .ok_or("Missing authoritative image snapshot receipt.")?;
+        let catalog = image_catalog
+            .get_or_init(|| load_project_resource_catalog(&snapshot.project_directory))
+            .as_ref()
+            .map_err(|error| error.to_string())?;
+        Ok::<_, String>((id, catalog))
+    };
     vulcan_agent_runtime::native_media_input::project_with_image_snapshots(
         &mut request_messages,
         candidate.media_context.as_ref(),
         |message_index, mime, len| {
-            let id = *snapshots
-                .get(&message_index)
-                .ok_or("Missing authoritative image snapshot receipt.")?;
-            let catalog = image_catalog
-                .get_or_init(|| load_project_resource_catalog(&snapshot.project_directory))
-                .as_ref()
-                .map_err(|error| error.to_string())?;
+            let (id, catalog) = find_snapshot(message_index)?;
+            native_images::source(&snapshot.project_directory, catalog, id, mime, len)
+                .map(|source| source.entry.sha256)
+        },
+        |message_index, mime, len| {
+            let (id, catalog) = find_snapshot(message_index)?;
             native_images::inline_url(&snapshot.project_directory, catalog, id, mime, len)
         },
     )

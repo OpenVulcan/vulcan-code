@@ -996,3 +996,74 @@ async fn native_media_rereads_overwritten_file_before_replay() {
         [0, 0, 255]
     );
 }
+
+/// Confirms that an image reread receives current budget priority without a second inline copy.
+/// 验证重读图片仍按最近读取分配预算，同时只生成一份内嵌数据。
+#[tokio::test]
+async fn native_media_reread_admits_one_version_at_its_original_batch() {
+    let (runtime, _, mut selection) = fixture(vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID);
+    // Only one three-byte image fits, so replacing newest-first admission with oldest-first would fail.
+    // 预算只能容纳一张三字节图片，若改成按最早位置准入，此测试就会失败。
+    selection
+        .media_delivery_policy
+        .conversation
+        .max_total_encoded_bytes = 4;
+    let directory = tempfile::tempdir().unwrap();
+    let mut outputs = Vec::new();
+    for (name, bytes) in [("first.png", b"abc"), ("second.png", b"def")] {
+        let path = directory.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let result = tool::read_media(
+            runtime.clone(),
+            selection.clone(),
+            None,
+            None,
+            "s",
+            json!({"path":path}),
+        )
+        .await
+        .unwrap();
+        outputs.push(result.model_output);
+    }
+    let context = ProviderRequestMediaContext {
+        execution: Arc::new(
+            runtime
+                .resolve_execution_from_frozen_selection(selection)
+                .await
+                .unwrap(),
+        ),
+        session_scope_id: "s".into(),
+        tool_names: vec![],
+    };
+    let [first, second] = outputs.as_slice() else {
+        panic!("expected two distinct image reads");
+    };
+    // Each assistant response begins a new tool batch.
+    // 每个助手回复开始一个新的工具结果批次。
+    let boundary = AiMessage {
+        role: MessageRole::Assistant,
+        content: vec![],
+        provider_context_items: vec![],
+    };
+    let mut messages = vec![
+        result_message("first-read", first.clone()),
+        boundary.clone(),
+        result_message("second-read", second.clone()),
+        boundary,
+        result_message("most-recent-read", first.clone()),
+    ];
+    project_native_media_messages(&mut messages, Some(&context)).unwrap();
+    let images = messages
+        .iter()
+        .flat_map(|message| &message.content)
+        .filter(|item| matches!(item, ContentItem::Resource { .. }))
+        .count();
+    assert_eq!(images, 1);
+    assert!(messages.windows(2).any(|pair| {
+        pair[0].content.iter().any(|item| {
+            matches!(item, ContentItem::ToolResult { result } if result.call_id == "first-read")
+        }) && pair[1].content.iter().any(|item| {
+            matches!(item, ContentItem::Resource { resource } if resource.url.as_deref() == Some("data:image/png;base64,YWJj"))
+        })
+    }));
+}

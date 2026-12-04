@@ -4,7 +4,9 @@
 use super::*;
 use crate::agent_runtime::events::ProviderRequestMediaContext;
 use base64::Engine;
-use vulcan_ai_contract::{AiMessage, ContentItem, MessageRole, ResourceSourceKind};
+use sha2::{Digest, Sha256};
+use std::{collections::BTreeMap, io::Read};
+use vulcan_ai_contract::{AiMessage, ContentItem, ImageInputDetail, MessageRole, ToolResult};
 use vulcan_provider_adapters::{
     MediaDeliveryDecision, MediaDeliveryOrigin, MediaDeliveryPlanner, MediaDeliveryPurpose,
     MediaDeliveryTarget,
@@ -20,41 +22,75 @@ pub fn project_native_media_messages(
     messages: &mut Vec<AiMessage>,
     context: Option<&ProviderRequestMediaContext>,
 ) -> Result<(), String> {
-    project_with_image_snapshots(messages, context, |_, _, _| {
-        Err("Native image snapshot has no owning session.".into())
-    })
+    project_with_image_snapshots(
+        messages,
+        context,
+        |_, _, _| Err("Native image snapshot has no owning session.".into()),
+        |_, _, _| Err("Native image snapshot has no owning session.".into()),
+    )
 }
 
-/// Rewrites messages for the frozen context; resolve receives the original message index, MIME and size of each admitted snapshot.
-/// 根据冻结上下文重建消息，仅对准入的快照向解析函数传入原消息位置、媒体类型和字节数。
+/// Rewrites messages for the frozen context. The callbacks take a snapshot's original message position, MIME and size.
+/// 根据冻结上下文重建消息。两个回调都接收快照的原始消息位置、媒体类型及大小。
+/// Uses snapshot_digest to compare legacy inline bytes with a catalog receipt and resolve to restore an admitted image.
+/// 使用 snapshot_digest 对照旧版内嵌字节与目录回执，并使用 resolve 恢复已准入的图片。
 /// Returns validation or storage errors before changing the caller's messages.
 /// 校验或读取失败时返回错误并保留调用方原消息。
 pub fn project_with_image_snapshots(
     messages: &mut Vec<AiMessage>,
     context: Option<&ProviderRequestMediaContext>,
+    snapshot_digest: impl FnMut(usize, &str, u64) -> Result<String, String>,
     mut resolve: impl FnMut(usize, &str, u64) -> Result<String, String>,
 ) -> Result<(), String> {
+    // Admit by the most recent read while emitting unchanged image bytes at their original position.
+    // 按最近读取的位置准入，同时将未变的图片字节保留在原位置。
+    let image_reads = inline_image_replays(messages, snapshot_digest)?;
     // Parse one legacy tool result at a time. Store only the budgeted resources and short replacement receipts.
     // 每次只解析一个旧版工具结果，仅保留预算内的资源与简短替代回执。
-    let mut replacements = std::collections::BTreeMap::new();
+    let mut replacements = BTreeMap::new();
     // Ordinary text-only requests never need media configuration.
     // 仅含文本的请求无需媒体配置。
     let mut planner = None;
-    // Protocol media counts apply to the consecutive tool-result batch.
-    // 协议数量限制按连续的工具结果批次计算。
-    let mut counts = std::collections::BTreeMap::new();
-    // Each source path contributes pixels only from its latest successful read.
-    // 每个来源路径仅由最近一次成功读取贡献像素。
-    let mut seen_paths = std::collections::BTreeSet::new();
+    // A reread can move admission priority across batches. Count media in the batch where it is actually emitted.
+    // 重读可跨批次提高准入优先级，数量限制仍按图片实际所在的批次计算。
+    let mut batch_start = 0;
+    let batches: Vec<_> = messages
+        .iter()
+        .enumerate()
+        .map(|(index, message)| {
+            if message.role != MessageRole::Tool {
+                batch_start = index;
+            }
+            batch_start
+        })
+        .collect();
+    let mut counts = BTreeMap::new();
     for (message_index, message) in messages.iter().enumerate().rev() {
-        if message.role != MessageRole::Tool {
-            counts.clear();
-        }
         for (item_index, item) in message.content.iter().enumerate().rev() {
+            // An already planned version contributes only its single image and the prepared read receipts.
+            // 已规划的版本只贡献一张图片和已准备好的读取回执。
+            let position = (message_index, item_index);
+            if replacements.contains_key(&position) {
+                continue;
+            }
             let ContentItem::ToolResult { result } = item else {
                 continue;
             };
-            let Some(text) = result.content.as_str() else {
+            // A same-content run is planned at its newest read and emitted at its first read.
+            // 内容相同的一组读取在最新位置规划，但在首次读取的位置投递。
+            let (image_position, source_result, repeated) = match image_reads.get(&position) {
+                Some(InlineImageReplay::Repeat { first, later }) => {
+                    let ContentItem::ToolResult {
+                        result: first_result,
+                    } = &messages[first.0].content[first.1]
+                    else {
+                        return Err("Repeated native image has no original tool result.".into());
+                    };
+                    (*first, first_result, later.as_slice())
+                }
+                _ => (position, result, &[][..]),
+            };
+            let Some(text) = source_result.content.as_str() else {
                 continue;
             };
             let Some(envelope) = parse_envelope(text)? else {
@@ -66,9 +102,6 @@ pub fn project_with_image_snapshots(
                 Some(active) => active,
                 slot => slot.insert(replay_planner(messages, context)?),
             };
-            // The original content position preserves tool/result ordering after reverse admission.
-            // 记录原内容位置，以便逆序准入后还原调用和结果顺序。
-            let position = (message_index, item_index);
             if result.is_error {
                 replacements.insert(
                     position,
@@ -79,13 +112,12 @@ pub fn project_with_image_snapshots(
                 );
                 continue;
             }
-            // A later successful read supersedes this path even when the new pixels exceed the budget.
-            // 后一次成功读取会取代同一路径，即使新版像素超过预算也不能把旧版当作当前图片。
-            if envelope.resource.kind == ResourceKind::Image
-                && envelope.resource.source_kind == ResourceSourceKind::InlineData
-                && let Some(path) = &envelope.resource.resource_path
-                && !seen_paths.insert(path.clone())
-            {
+            // A different version supersedes earlier reads even if the latest bytes exceed the budget.
+            // 内容变更后旧读图失效，即使新图超出预算也不能把旧图作为当前版本发送。
+            if matches!(
+                image_reads.get(&position),
+                Some(InlineImageReplay::Superseded)
+            ) {
                 replacements.insert(
                     position,
                     (
@@ -98,13 +130,15 @@ pub fn project_with_image_snapshots(
                 );
                 continue;
             }
-            let count = counts.entry(envelope.resource.kind).or_insert(0u64);
+            let count = counts
+                .entry((batches[image_position.0], envelope.resource.kind))
+                .or_insert(0u64);
             let projected = project_envelope(
                 &envelope,
                 context,
                 active_planner,
                 *count + 1,
-                |mime, len| resolve(message_index, mime, len),
+                |mime, len| resolve(image_position.0, mime, len),
             )?;
             let replacement = match projected {
                 ContentItem::Resource { resource } => {
@@ -114,7 +148,10 @@ pub fn project_with_image_snapshots(
                             "Media read completed. Its content follows this tool-result batch for your own understanding.",
                         ),
                         Some((
-                            format!("Media from tool call {}: {}", result.call_id, envelope.text),
+                            format!(
+                                "Media from tool call {}: {}",
+                                source_result.call_id, envelope.text
+                            ),
                             resource,
                         )),
                     )
@@ -122,7 +159,21 @@ pub fn project_with_image_snapshots(
                 ContentItem::Text { text } => (text, None),
                 _ => return Err("Invalid native media projection result.".into()),
             };
-            replacements.insert(position, replacement);
+            // Claim the earlier attachment only if it was admitted in this request.
+            // 只有较早的图片在本次请求获准投递，才告知模型可使用它。
+            if !repeated.is_empty() {
+                let receipt = if replacement.1.is_some() {
+                    String::from(
+                        "Image content is unchanged. Use the image attached after the earlier read of this path.",
+                    )
+                } else {
+                    replacement.0.clone()
+                };
+                for &repeat in repeated {
+                    replacements.insert(repeat, (receipt.clone(), None));
+                }
+            }
+            replacements.insert(image_position, replacement);
         }
     }
     if replacements.is_empty() {
@@ -154,6 +205,197 @@ pub fn project_with_image_snapshots(
     flush_media(&mut projected, &mut pending);
     *messages = projected;
     Ok(())
+}
+
+/// Identifies one content item within the original request messages.
+/// 标识原始请求消息中的一个内容项。
+type MediaPosition = (usize, usize);
+
+/// Describes how a successful image read participates in replay.
+/// 描述一次成功读图在重放中的处理方式。
+enum InlineImageReplay {
+    /// Replaces a read of an earlier version with a text receipt.
+    /// 将旧版本的读取替换成文本回执。
+    Superseded,
+    /// Emits this version at its first read and records text at the later reads.
+    /// 在该版本首次读取的位置投递图片，并在后续读取处返回文本。
+    Repeat {
+        first: MediaPosition,
+        later: Vec<MediaPosition>,
+    },
+}
+
+/// Uses content bytes for old receipts and the immutable catalog ID for current receipts.
+/// 旧版回执用内容字节标识版本，当前回执用不可变资源目录标识。
+enum InlineImageContent {
+    LegacyDigest(String),
+    Snapshot { id: String, message_index: usize },
+}
+
+/// Tracks the unbroken run of one image representation at one source path.
+/// 记录同一来源路径上同种图片表示的一段连续读取。
+struct InlineImageRun {
+    mime: String,
+    byte_len: u64,
+    detail: Option<ImageInputDetail>,
+    content: InlineImageContent,
+    reads: Vec<MediaPosition>,
+}
+
+impl InlineImageRun {
+    /// Compares the latest runs, using the catalog digest only across the two durable representations.
+    /// 比较最新的读取组，只在旧版内嵌与目录回执之间比较时查询目录摘要。
+    fn same_version(
+        &self,
+        next: &Self,
+        snapshot_digest: &mut impl FnMut(usize, &str, u64) -> Result<String, String>,
+    ) -> Result<bool, String> {
+        if self.mime != next.mime || self.byte_len != next.byte_len || self.detail != next.detail {
+            return Ok(false);
+        }
+        match (&self.content, &next.content) {
+            (InlineImageContent::LegacyDigest(left), InlineImageContent::LegacyDigest(right))
+            | (
+                InlineImageContent::Snapshot { id: left, .. },
+                InlineImageContent::Snapshot { id: right, .. },
+            ) => Ok(left == right),
+            (
+                InlineImageContent::LegacyDigest(digest),
+                InlineImageContent::Snapshot { message_index, .. },
+            )
+            | (
+                InlineImageContent::Snapshot { message_index, .. },
+                InlineImageContent::LegacyDigest(digest),
+            ) => Ok(snapshot_digest(*message_index, &self.mime, self.byte_len)? == *digest),
+        }
+    }
+}
+
+/// Finds the first and last reads of the current version of every image path using compact identities.
+/// 使用紧凑标识找到每条图片路径当前版本的首次和末次读取。
+/// Returns prior versions and the latest read of each repeated version for reverse admission.
+/// 返回已过时版本，以及每组重复读取的最新位置供逆序准入使用。
+fn inline_image_replays(
+    messages: &[AiMessage],
+    mut snapshot_digest: impl FnMut(usize, &str, u64) -> Result<String, String>,
+) -> Result<BTreeMap<MediaPosition, InlineImageReplay>, String> {
+    // Track only identities and positions so reading an old inlined history never holds a second copy of all images.
+    // 只保留版本标识和位置，扫描旧内嵌历史时不会额外持有全量图片副本。
+    let mut latest_by_path: BTreeMap<String, InlineImageRun> = BTreeMap::new();
+    let mut replay = BTreeMap::new();
+    for (message_index, message) in messages.iter().enumerate() {
+        for (item_index, item) in message.content.iter().enumerate() {
+            let ContentItem::ToolResult {
+                result:
+                    ToolResult {
+                        content,
+                        is_error: false,
+                        ..
+                    },
+            } = item
+            else {
+                continue;
+            };
+            // Host-generated envelopes contain the literal marker in both durable formats.
+            // 两种持久格式中的宿主媒体信封都包含此字面标识。
+            let Some(text) = content.as_str().filter(|text| text.contains(MARKER)) else {
+                continue;
+            };
+            let Some(envelope) = parse_envelope(text)? else {
+                continue;
+            };
+            let resource = envelope.resource;
+            if resource.kind != ResourceKind::Image
+                || resource.source_kind != ResourceSourceKind::InlineData
+            {
+                continue;
+            }
+            let Some(path) = resource.resource_path.as_ref() else {
+                continue;
+            };
+            let mime = resource
+                .media_type
+                .clone()
+                .ok_or("Native media result has no MIME type.")?;
+            let identity = if resource.url.is_some() {
+                InlineImageContent::LegacyDigest(legacy_image_digest(&resource, envelope.byte_len)?)
+            } else {
+                InlineImageContent::Snapshot {
+                    id: resource.id,
+                    message_index,
+                }
+            };
+            let position = (message_index, item_index);
+            let current = InlineImageRun {
+                mime,
+                byte_len: envelope.byte_len,
+                detail: resource.image_detail,
+                content: identity,
+                reads: vec![position],
+            };
+            if let Some(previous) = latest_by_path.get_mut(path) {
+                if previous.same_version(&current, &mut snapshot_digest)? {
+                    previous.content = current.content;
+                    previous.reads.push(position);
+                    continue;
+                }
+                replay.extend(
+                    previous
+                        .reads
+                        .drain(..)
+                        .map(|read| (read, InlineImageReplay::Superseded)),
+                );
+                *previous = current;
+            } else {
+                latest_by_path.insert(path.clone(), current);
+            }
+        }
+    }
+    for entry in latest_by_path.into_values() {
+        if let [first, later @ .., last] = entry.reads.as_slice() {
+            replay.insert(
+                *last,
+                InlineImageReplay::Repeat {
+                    first: *first,
+                    later: later
+                        .iter()
+                        .copied()
+                        .chain(std::iter::once(*last))
+                        .collect(),
+                },
+            );
+        }
+    }
+    Ok(replay)
+}
+
+/// Returns the SHA-256 of the original inline image bytes without a whole-image buffer.
+/// 返回原内嵌图片字节的 SHA-256，不为整张图片分配缓冲区。
+fn legacy_image_digest(resource: &ResourceReference, byte_len: u64) -> Result<String, String> {
+    let encoded = inline_data(resource)?;
+    let mut digest = Sha256::new();
+    let mut stream = base64::read::DecoderReader::new(
+        encoded.as_bytes(),
+        &base64::engine::general_purpose::STANDARD,
+    );
+    let mut remaining = byte_len;
+    let mut buffer = [0; 8192];
+    loop {
+        let read = stream
+            .read(&mut buffer)
+            .map_err(|_| "Native inline media is not valid Base64.")?;
+        if read == 0 {
+            break;
+        }
+        remaining = remaining
+            .checked_sub(read as u64)
+            .ok_or("Native inline media size differs from its original content.")?;
+        digest.update(&buffer[..read]);
+    }
+    if remaining != 0 {
+        return Err("Native inline media size differs from its original content.".into());
+    }
+    Ok(hex::encode(digest.finalize()))
 }
 
 /// Reserves explicit attachments before allocating the remaining conversation budget to tool reads.
