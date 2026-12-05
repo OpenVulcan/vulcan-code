@@ -168,15 +168,33 @@ function eventWindowHasVisibleTranscript(events: readonly ConversationEventSumma
 function buildConversationEventWindowStreamSignature(
   snapshot: ConversationEventWindowControllerSnapshot,
 ): string {
-  const eventRevisions = snapshot.events
-    .map((event) => `${event.seq}:${streamingTextRow(event) ? "streaming" : event.event_revision}`)
-    .join(",");
+  const eventRevisions = conversationEventWindowEventRevisionSignature(snapshot.events);
   return [
     snapshot.owner?.session_id ?? "none",
     snapshot.owner?.window_generation ?? "none",
     snapshot.has_more ? "more" : "complete",
     eventRevisions,
   ].join("|");
+}
+
+// Event revision signatures are cached by the store's immutable render array. Metadata-only frontier edges retain that
+// array, so typing drafts do not rebuild an O(N) string merely to discover that the signature is unchanged.
+// 事件修订签名按 store 的不可变渲染数组缓存。仅元数据前沿边会保留该数组，因此输入草稿不会仅仅为了发现签名未变
+// 而重建 O(N) 字符串。
+const eventRevisionSignatureCache = new WeakMap<readonly ConversationEventSummary[], string>();
+
+/** Returns the per-event structural signature for one immutable event array.
+ * 返回一份不可变事件数组的逐事件结构签名。 */
+function conversationEventWindowEventRevisionSignature(
+  events: readonly ConversationEventSummary[],
+): string {
+  const cached = eventRevisionSignatureCache.get(events);
+  if (cached !== undefined) return cached;
+  const signature = events
+    .map((event) => `${event.seq}:${streamingTextRow(event) ? "streaming" : event.event_revision}`)
+    .join(",");
+  eventRevisionSignatureCache.set(events, signature);
+  return signature;
 }
 
 /** Reports whether a V1 row is reply or reasoning text that is still streaming.

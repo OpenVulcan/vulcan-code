@@ -1,5 +1,8 @@
 import React from "react";
-import type { ConversationEventWindowControllerSnapshot } from "@/service/conversation-event-window-controller";
+import {
+  sameConversationEventWindowRenderState,
+  type ConversationEventWindowControllerSnapshot,
+} from "@/service/conversation-event-window-controller";
 import type { ConversationEventSummary } from "@/service/conversation-event-window-store";
 import type { ConversationEventWindowSnapshotReader } from "@/state/conversation-event-window-react";
 import { isFullTranscriptMarkdown, normalizeTranscriptMarkdown } from "./conversation-transcript-parser";
@@ -36,7 +39,10 @@ export function useConversationTranscriptSnapshot(
     return () => {
       const next = reader.getSnapshot();
       if (next !== observed) {
-        if (!running || !sameTranscriptStructure(observed, next)) visible = next;
+        if (
+          !sameConversationEventWindowRenderState(observed, next)
+          && (!running || !sameTranscriptStructure(observed, next))
+        ) visible = next;
         observed = next;
       }
       return visible;
@@ -55,15 +61,7 @@ function sameTranscriptStructure(
   previous: ConversationEventWindowControllerSnapshot,
   next: ConversationEventWindowControllerSnapshot,
 ): boolean {
-  if (previous.owner?.session_id !== next.owner?.session_id
-    || previous.owner?.window_generation !== next.owner?.window_generation
-    || previous.service_epoch !== next.service_epoch
-    || previous.older_before_seq !== next.older_before_seq
-    || previous.has_more !== next.has_more
-    || previous.open_turn_id !== next.open_turn_id
-    || previous.open_turn_start_seq !== next.open_turn_start_seq
-    || previous.session_config !== next.session_config
-    || previous.events.length !== next.events.length) return false;
+  if (!sameTranscriptWindow(previous, next)) return false;
 
   return next.events.every((event, index) => {
     const before = previous.events[index];
@@ -75,6 +73,23 @@ function sameTranscriptStructure(
     return !next.events.some(({event: body}) => (body.kind === "api_started" || body.kind === "api_stats")
       && body.purpose === "compaction" && body.api_call_id === apiCallId);
   });
+}
+
+/** Compares transcript ownership and window shape without treating frontier revisions as render structure.
+ * 比较转录归属与窗口形状，且不把前沿修订号视为渲染结构。 */
+function sameTranscriptWindow(
+  previous: ConversationEventWindowControllerSnapshot,
+  next: ConversationEventWindowControllerSnapshot,
+): boolean {
+  return previous.owner?.session_id === next.owner?.session_id
+    && previous.owner?.window_generation === next.owner?.window_generation
+    && previous.service_epoch === next.service_epoch
+    && previous.older_before_seq === next.older_before_seq
+    && previous.has_more === next.has_more
+    && previous.open_turn_id === next.open_turn_id
+    && previous.open_turn_start_seq === next.open_turn_start_seq
+    && previous.session_config === next.session_config
+    && previous.events.length === next.events.length;
 }
 
 /** Identifies a same-event append that preserves a complete ordinary Markdown block.

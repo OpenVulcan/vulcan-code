@@ -12,6 +12,7 @@ import {
   type ConversationEventWindowReadableStore,
 } from "./conversation-event-window-react";
 import type { ConversationEventWindowControllerSnapshot } from "@/service/conversation-event-window-controller";
+import type { ConversationEventSummary } from "@/service/conversation-event-window-store";
 import type {
   SelectedConversationEventWindowCommands,
   SelectedConversationEventWindowStatus,
@@ -19,18 +20,35 @@ import type {
 
 /** Builds one stable empty controller snapshot for external-store tests.
  * 为外部 store 测试构建一份稳定的空控制器快照。 */
-function emptySnapshot(memoryRevision: number): ConversationEventWindowControllerSnapshot {
+function emptySnapshot(
+  memoryRevision: number,
+  events: readonly ConversationEventSummary[] = [],
+): ConversationEventWindowControllerSnapshot {
   return {
     owner: { session_id: "session-react-store", window_generation: 1 },
     service_epoch: "service-epoch-react-store",
     memory_revision: memoryRevision,
     durable_revision: memoryRevision,
-    events: [],
+    events,
     older_before_seq: null,
     has_more: false,
     open_turn_id: null,
     open_turn_start_seq: null,
     session_config: null,
+  };
+}
+
+/** Builds one completed assistant event for render-significant publication tests.
+ * 为渲染相关发布测试构建一条已完成助手事件。 */
+function completedAssistantEvent(seq: number, eventRevision: number): ConversationEventSummary {
+  return {
+    seq,
+    turn_id: 1,
+    created_at_ms: 100,
+    updated_at_ms: 100 + eventRevision,
+    event_revision: eventRevision,
+    visibility: "provider",
+    event: { kind: "assistant_text", api_call_id: 5, status: "completed", text: `answer-${eventRevision}` },
   };
 }
 
@@ -104,6 +122,7 @@ describe("conversation event window React external store", () => {
     // snapshot is the exact immutable object returned by every read before publication.
     // snapshot 是发布前每次读取返回的同一不可变对象。
     const snapshot = emptySnapshot(7);
+    let current = snapshot;
     // listenerSet models controller-owned subscriptions without a React runtime dependency.
     // listenerSet 模拟控制器持有的订阅，无需依赖 React 运行时。
     const listenerSet = new Set<() => void>();
@@ -118,7 +137,7 @@ describe("conversation event window React external store", () => {
     // readable exposes the full selected-owner surface used by WorkbenchApp.
     // readable 暴露 WorkbenchApp 使用的完整选中归属表面。
     const readable: ConversationEventWindowOwnedStore = {
-      snapshot: () => snapshot,
+      snapshot: () => current,
       subscribe: (listener) => {
         listenerSet.add(listener);
         return () => listenerSet.delete(listener);
@@ -141,6 +160,7 @@ describe("conversation event window React external store", () => {
     expect(externalStore.getServerSnapshot()).toBe(snapshot);
     expect(externalStore.getCommands()).toBe(commands);
     expect(externalStore.getStatus()).toEqual(readyStatus());
+    current = { ...current, events: [completedAssistantEvent(1, 1)] };
     for (const activeListener of listenerSet) activeListener();
     frames.flush();
     expect(listener).toHaveBeenCalledTimes(1);
@@ -174,7 +194,7 @@ describe("conversation event window React external store", () => {
     const first = externalStore.getSnapshot();
 
     for (let revision = 2; revision <= 6; revision += 1) {
-      current = emptySnapshot(revision);
+      current = emptySnapshot(revision, [completedAssistantEvent(1, revision)]);
       for (const activeListener of listenerSet) activeListener();
     }
 
@@ -184,6 +204,48 @@ describe("conversation event window React external store", () => {
     expect(externalStore.getSnapshot()).toBe(first);
     expect(frames.pending()).toBe(1);
 
+    frames.flush();
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(externalStore.getSnapshot()).toBe(current);
+  });
+
+  it("keeps revision-only controller edges inside one stable React publication", () => {
+    // Revision frontiers remain authoritative inside the controller, but they do not change rendered transcript state.
+    // 修订前沿在 controller 内仍具有权威性，但它们不改变已渲染的转录状态。
+    let current = emptySnapshot(1, [completedAssistantEvent(1, 1)]);
+    const listenerSet = new Set<() => void>();
+    const commands: SelectedConversationEventWindowCommands = {
+      rehydrate: vi.fn(async () => true),
+      prependOlder: vi.fn(async () => true),
+    };
+    const readable: ConversationEventWindowOwnedStore = {
+      snapshot: () => current,
+      subscribe: (listener) => {
+        listenerSet.add(listener);
+        return () => listenerSet.delete(listener);
+      },
+      commands: () => commands,
+      status: readyStatus,
+    };
+    const frames = manualFrameScheduler();
+    const externalStore = createConversationEventWindowExternalStore(readable, frames.schedule);
+    const listener = vi.fn();
+    externalStore.subscribe(listener);
+    const first = externalStore.getSnapshot();
+
+    current = { ...current, memory_revision: 2, durable_revision: 2 };
+    for (const activeListener of listenerSet) activeListener();
+    frames.flush();
+    expect(listener).not.toHaveBeenCalled();
+    expect(externalStore.getSnapshot()).toBe(first);
+
+    current = {
+      ...current,
+      memory_revision: 3,
+      durable_revision: 2,
+      events: [completedAssistantEvent(1, 1), completedAssistantEvent(2, 3)],
+    };
+    for (const activeListener of listenerSet) activeListener();
     frames.flush();
     expect(listener).toHaveBeenCalledTimes(1);
     expect(externalStore.getSnapshot()).toBe(current);

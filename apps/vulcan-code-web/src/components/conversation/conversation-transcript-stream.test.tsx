@@ -105,3 +105,69 @@ it("updates the mounted Markdown leaf in place and reprojects on structure, seal
     await act(async () => root.unmount());
   }
 });
+
+it("keeps an idle transcript stable when only frontier revisions advance", async () => {
+  // completedReply cannot use the running-stream leaf exemption, so only exact structural identity may skip the render.
+  // completedReply 无法使用运行中流式叶子豁免，因此只有精确结构身份相同才允许跳过渲染。
+  const completedReply = reply("idle reply", 1, "completed");
+  let current: ConversationEventWindowControllerSnapshot = {
+    owner: { session_id: "idle-session", window_generation: 1 }, service_epoch: "service",
+    memory_revision: 10, durable_revision: 9, events: [completedReply], older_before_seq: null, has_more: false,
+    open_turn_id: null, open_turn_start_seq: null, session_config: null,
+  };
+  const listeners = new Set<() => void>();
+  const read = () => current;
+  const reader: ConversationEventWindowSnapshotReader = {
+    getSnapshot: read,
+    getServerSnapshot: read,
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+  };
+  let structureRenders = 0;
+
+  /** Counts structural renders of one idle transcript subscription.
+   * 统计空闲转录订阅的结构渲染次数。 */
+  function Transcript() {
+    const snapshot = useConversationTranscriptSnapshot(reader, false);
+    structureRenders += 1;
+    const summary = snapshot.events[0];
+    if (summary.event.kind !== "assistant_text") throw new Error("Missing fixture reply");
+    return <output>{summary.event.text}</output>;
+  }
+
+  /** Publishes one canonical snapshot and waits for React to commit it.
+   * 发布一份规范快照并等待 React 提交。
+   * @param next event-window evolution to publish. 待发布的事件窗口演进。 */
+  async function publish(next: Partial<ConversationEventWindowControllerSnapshot>) {
+    await act(async () => {
+      current = { ...current, ...next };
+      for (const listener of Array.from(listeners)) listener();
+    });
+  }
+
+  const host = document.createElement("div");
+  const root = createRoot(host);
+  try {
+    await act(async () => root.render(<Transcript />));
+    const initialRenders = structureRenders;
+    await publish({
+      events: [completedReply],
+      memory_revision: 11,
+      durable_revision: 11,
+    });
+    expect(structureRenders).toBe(initialRenders);
+    expect(host.textContent).toBe("idle reply");
+
+    await publish({
+      events: [reply("changed reply", 2, "completed")],
+      memory_revision: 12,
+      durable_revision: 12,
+    });
+    expect(structureRenders).toBe(initialRenders + 1);
+    expect(host.textContent).toBe("changed reply");
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
