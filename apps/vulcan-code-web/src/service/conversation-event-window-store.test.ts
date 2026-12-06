@@ -1249,4 +1249,24 @@ describe("conversation-event-window-store V1 text appends and merged ranges", ()
       .toThrow(/must advance its base/);
     expect(store.getFrontier()?.memory_revision).toBe(1);
   });
+
+  it("keeps the rendered event array stable across metadata-only revision edges", () => {
+    // Metadata writes advance recovery frontiers without changing transcript events.
+    // 元数据写入推进恢复前沿，但不改变转录事件。
+    const store = new ConversationEventWindowStore();
+    store.hydrate(batch([summary(1, userInput(1), 100, 1)]));
+    const rendered = store.render();
+
+    expect(store.applyLive(livePatch([], { base_memory_revision: 1, revision: 2 }))).toBe(true);
+    expect(store.getFrontier()).toMatchObject({ memory_revision: 2, durable_revision: 1 });
+    expect(store.render()).toBe(rendered);
+
+    expect(store.applyLive(livePatch([], {
+      durability: "durable",
+      base_durable_revision: 1,
+      revision: 2,
+    }))).toBe(true);
+    expect(store.getFrontier()).toMatchObject({ memory_revision: 2, durable_revision: 2 });
+    expect(store.render()).toBe(rendered);
+  });
 });

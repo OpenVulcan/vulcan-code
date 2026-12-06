@@ -1,9 +1,10 @@
 import React from "react";
 
-import type {
-  ConversationEventWindowController,
-  ConversationEventWindowControllerListener,
-  ConversationEventWindowControllerSnapshot,
+import {
+  sameConversationEventWindowRenderState,
+  type ConversationEventWindowController,
+  type ConversationEventWindowControllerListener,
+  type ConversationEventWindowControllerSnapshot,
 } from "@/service/conversation-event-window-controller";
 import type {
   SelectedConversationEventWindowCommands,
@@ -35,11 +36,11 @@ export interface ConversationEventWindowSnapshotReader {
   /** Subscribes to complete atomic controller publications.
    * 订阅控制器完整原子发布。 */
   subscribe(listener: ConversationEventWindowControllerListener): () => void;
-  /** Returns the latest stable client snapshot.
-   * 返回最近的稳定客户端快照。 */
+  /** Returns the latest stable render-significant client snapshot.
+   * 返回最近的稳定渲染相关客户端快照。 */
   getSnapshot(): ConversationEventWindowControllerSnapshot;
-  /** Returns the same authoritative snapshot during server rendering.
-   * 在服务端渲染期间返回同一份权威快照。 */
+  /** Returns the same authoritative render snapshot during server rendering.
+   * 在服务端渲染期间返回同一份权威渲染快照。 */
   getServerSnapshot(): ConversationEventWindowControllerSnapshot;
 }
 
@@ -108,9 +109,11 @@ interface FrameCoalescedPublication<T> {
  *
  * Streaming deltas can arrive faster than one full transcript render, and useSyncExternalStore renders
  * synchronously on every notification, so an uncoalesced burst queues renders until the UI falls minutes
- * behind. Publishing only the latest value per frame bounds the render rate by the display, not the stream.
+ * behind. Publishing only the latest render-significant value per frame bounds the render rate by the display,
+ * not by the stream or by revision-only metadata edges.
  * 流式增量的到达速度可能快于一次完整转录渲染，而 useSyncExternalStore 会在每次通知时同步渲染，未合并的
- * 突发通知会堆积渲染，使界面落后数分钟。每帧只发布最新值，使渲染频率受显示刷新约束而不是受流速约束。
+ * 突发通知会堆积渲染，使界面落后数分钟。每帧只发布最新的渲染相关值，使渲染频率受显示刷新约束，而不是受
+ * 流速或仅修订元数据边约束。
  *
  * @param subscribeSource subscribes to raw source notifications.
  *                        订阅原始来源通知。
@@ -124,6 +127,7 @@ function createFrameCoalescedPublication<T>(
   subscribeSource: (listener: ConversationEventWindowControllerListener) => () => void,
   readSource: () => T,
   scheduleFrame: ConversationEventWindowFrameScheduler,
+  samePublishedValue: (left: T, right: T) => boolean = Object.is,
 ): FrameCoalescedPublication<T> {
   const listeners = new Set<ConversationEventWindowControllerListener>();
   // visible holds the value published by the latest flush while at least one listener is subscribed.
@@ -133,7 +137,12 @@ function createFrameCoalescedPublication<T>(
   let cancelFrame: (() => void) | null = null;
   const flush = () => {
     cancelFrame = null;
-    visible = { value: readSource() };
+    const value = readSource();
+    // A suppressed publication keeps the previously visible object as well as its listeners. Publishing a new object
+    // silently would let incidental parent renders observe state that subscribers were never notified about.
+    // 被抑制的发布同时保留先前可见对象及其监听器。若静默发布新对象，偶然的父级渲染会观察到订阅者从未收到通知的状态。
+    if (visible !== null && samePublishedValue(visible.value, value)) return;
+    visible = { value };
     for (const listener of Array.from(listeners)) listener();
   };
   return {
@@ -166,6 +175,31 @@ interface SelectedConversationEventWindowPublication {
   commands: SelectedConversationEventWindowCommands;
 }
 
+/** Compares one selected-owner publication at the render boundary.
+ * 在渲染边界比较一份选中归属发布。 */
+function sameSelectedConversationEventWindowPublication(
+  left: SelectedConversationEventWindowPublication,
+  right: SelectedConversationEventWindowPublication,
+): boolean {
+  return sameSelectedConversationEventWindowStatus(left.status, right.status)
+    && left.commands === right.commands
+    && sameConversationEventWindowRenderState(left.snapshot, right.snapshot);
+}
+
+/** Compares the small selected-session lifecycle union by value.
+ * 按值比较较小的选中会话生命周期联合类型。 */
+function sameSelectedConversationEventWindowStatus(
+  left: SelectedConversationEventWindowStatus,
+  right: SelectedConversationEventWindowStatus,
+): boolean {
+  if (left.kind !== right.kind) return false;
+  if (left.kind === "idle" || right.kind === "idle") return true;
+  if (left.kind === "failed" && right.kind === "failed") {
+    return left.session_id === right.session_id && left.message === right.message;
+  }
+  return "session_id" in left && "session_id" in right && left.session_id === right.session_id;
+}
+
 /** Creates one React external-store adapter around a V1 window controller.
  * 围绕 V1 窗口控制器创建一个 React 外部 store 适配器。
  *
@@ -183,6 +217,7 @@ export function createConversationEventWindowExternalStore(
     (listener) => controller.subscribe(listener),
     () => ({ snapshot: controller.snapshot(), status: controller.status(), commands: controller.commands() }),
     scheduleFrame,
+    sameSelectedConversationEventWindowPublication,
   );
   return {
     subscribe: publication.subscribe,
@@ -225,6 +260,7 @@ export function useConversationEventWindowSnapshotReader(
       (listener) => controller.subscribe(listener),
       () => controller.snapshot(),
       scheduleConversationEventWindowFrame,
+      sameConversationEventWindowRenderState,
     );
     return {
       subscribe: publication.subscribe,

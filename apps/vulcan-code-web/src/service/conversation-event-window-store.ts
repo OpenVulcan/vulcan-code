@@ -1465,6 +1465,13 @@ export class ConversationEventWindowStore {
    * 按 seq 索引的已加载事件窗口。 */
   private events = new Map<number, ConversationEventSummary>();
 
+  /** Cached ascending render snapshot tied to the exact immutable replacement Map.
+   * 绑定到精确不可变替换 Map 的缓存升序渲染快照。 */
+  private renderedEventsCache: {
+    readonly source: ReadonlyMap<number, ConversationEventSummary>;
+    readonly summaries: readonly ConversationEventSummary[];
+  } | null = null;
+
   /** Current authoritative window owner.
    * 当前权威窗口归属。 */
   private owner: ConversationEventWindowOwner | null = null;
@@ -1676,7 +1683,7 @@ export class ConversationEventWindowStore {
       );
     }
     this.commitEventsWithFrontier(
-      new Map(this.events),
+      this.events,
       frontier.memory_revision,
       patch.revision,
     );
@@ -1821,6 +1828,7 @@ export class ConversationEventWindowStore {
         validateSameSeqEvolution(existing, resolveTextAppend(existing, append, exactTextBase)),
       );
     }
+    if (pending.size === 0) return this.events;
     const replacement = new Map(this.events);
     for (const [seq, summary] of pending) replacement.set(seq, summary);
     return replacement;
@@ -1872,7 +1880,13 @@ export class ConversationEventWindowStore {
   /** Returns the sole render order: ascending canonical seq.
    * 返回唯一渲染顺序：canonical seq 升序。 */
   render(): readonly ConversationEventSummary[] {
-    return this.toAscendingArray();
+    if (this.renderedEventsCache?.source !== this.events) {
+      this.renderedEventsCache = {
+        source: this.events,
+        summaries: this.toAscendingArray(),
+      };
+    }
+    return this.renderedEventsCache.summaries;
   }
 
   /** Verifies that a page or live batch belongs to the active window.
@@ -1936,15 +1950,21 @@ export class ConversationEventWindowStore {
     memoryRevision: number,
     durableRevision: number,
   ): void {
-    const bounds = validatedIterationBounds(replacement);
+    // The exact current Map already proved its iteration invariant when it was installed. Metadata-only revision edges
+    // reuse it unchanged, so revalidating every event would make a zero-event write linear in transcript length.
+    // 精确的当前 Map 在安装时已证明迭代不变量。仅元数据修订边原样复用它，若重新校验每条事件，会让零事件写入的
+    // 开销随转录长度线性增长。
+    if (replacement !== this.events) {
+      const bounds = validatedIterationBounds(replacement);
+      this.events = replacement;
+      this.earliest = bounds.earliest;
+      this.latest = bounds.latest;
+    }
     assertWindowFrontier({
       service_epoch: this.requireFrontier().service_epoch,
       memory_revision: memoryRevision,
       durable_revision: durableRevision,
     });
-    this.events = replacement;
-    this.earliest = bounds.earliest;
-    this.latest = bounds.latest;
     this.memoryRevision = memoryRevision;
     this.durableRevision = durableRevision;
   }

@@ -952,13 +952,14 @@ export class ConversationEventWindowController {
   }
 }
 
-/** Compares two controller snapshots without serializing canonical event payloads.
- * 在不序列化 canonical 事件载荷的情况下比较两份控制器快照。
+/** Compares the render-significant state of two controller snapshots without serializing event payloads.
+ * 在不序列化事件载荷的情况下比较两份控制器快照的渲染相关状态。
  *
- * Event objects preserve their references across stale and idempotent store
- * applications, while real same-seq evolution replaces the affected object.
- * 事件对象在过期或幂等 store 应用中保留引用，而真实同 seq 演进会替换受影响对象。 */
-function sameControllerSnapshot(
+ * Frontier revisions are recovery bookkeeping rather than transcript structure. Event objects preserve their references
+ * across stale and idempotent store applications, while real same-seq evolution replaces the affected object.
+ * 前沿修订号属于恢复簿记，而不是转录结构。事件对象在过期或幂等 store 应用中保留引用，而真实同 seq 演进会替换
+ * 受影响对象。 */
+export function sameConversationEventWindowRenderState(
   left: ConversationEventWindowControllerSnapshot,
   right: ConversationEventWindowControllerSnapshot,
 ): boolean {
@@ -966,8 +967,6 @@ function sameControllerSnapshot(
     left.owner?.session_id !== right.owner?.session_id ||
     left.owner?.window_generation !== right.owner?.window_generation ||
     left.service_epoch !== right.service_epoch ||
-    left.memory_revision !== right.memory_revision ||
-    left.durable_revision !== right.durable_revision ||
     left.older_before_seq !== right.older_before_seq ||
     left.has_more !== right.has_more ||
     left.open_turn_id !== right.open_turn_id ||
@@ -977,7 +976,19 @@ function sameControllerSnapshot(
   ) {
     return false;
   }
-  return left.events.every((event, index) => event === right.events[index]);
+  return left.events === right.events
+    || left.events.every((event, index) => event === right.events[index]);
+}
+
+/** Compares two complete controller snapshots, including their recovery frontiers.
+ * 比较两份完整控制器快照，包括其恢复前沿。 */
+function sameControllerSnapshot(
+  left: ConversationEventWindowControllerSnapshot,
+  right: ConversationEventWindowControllerSnapshot,
+): boolean {
+  return left.memory_revision === right.memory_revision
+    && left.durable_revision === right.durable_revision
+    && sameConversationEventWindowRenderState(left, right);
 }
 
 /** Validates service-computed cursor and open-Turn boundary coherence.
