@@ -224,3 +224,23 @@ OAuth 测试保留双端点读取及余额失败时整体失败的行为。
 - 三个模型都是限时免费。按 Go 说明页，Beam 与 Crouton 有地区限制（含中国大陆、港澳），本次从当前网络调用均成功；
   Iceman 会用请求与回复训练模型，不属于零数据保留。
 - Crouton 在简单题上各档位都不报告思考 token，档位按目录公布声明，强度差异未验证。
+
+## 2026-12-04 目录与 Step 5 流式用量
+
+使用 Go API Key 读取 [实时模型目录](https://opencode.ai/inference/go/v1/models)。37 个模型中有 31 个对话模型，另外有三个决策模型和三个嵌入模型。随包清单 revision 18 同步了全部对话模型，证据修订为 `opencode-go.live-catalog.2026-12-04`。
+
+| 新增模型 ID | 协议 | 额外输入 | 输入预算上限 / 输出上限 | 思考档位 | 结构化输出 |
+| --- | --- | --- | ---: | --- | --- |
+| `beam-contributor` | Chat | 无 | 1048576 / 131072 | low / medium / high / xhigh / max | `json_schema` |
+| `glm-5.4` | Chat | 图片、PDF | 1000000 / 131072 | low / high / max | `json_schema` |
+| `hy4-flash` | Chat | 图片 | 983040 / 65536 | none / high | `json_schema` |
+| `longcat-2.5` | Chat | 图片 | 1000000 / 262144 | 关闭 / 开启 | `json_schema` |
+| `minimax-m4` | Chat | 图片 | 1000000 / 262144 | low / medium / high / xhigh / max | `unsupported` |
+| `qwen4-max` | Messages（视频扩展） | 图片、视频 | 983616 / 262144 | none / low / high / xhigh | `json_schema` |
+| `step-5` | Chat | 图片、视频 | 1000000 / 65536 | 常开 | `json_schema` |
+
+- 七条线路均用真实 Key 收到正文。容量和模态来自实时目录，`hy4-flash` 采用明确公布的 `limit.input`，Qwen4 Max 采用已核实的原厂输入上限。`json_schema` 测试填入仅在 Schema 中声明的枚举值。MiniMax M4 忽略两种 `response_format`，由宿主按 `unsupported` 投影。
+- 用内联文件实测读取内容。六个已声明图片输入的新模型均识别了 PNG 色块，`glm-5.4` 读出 PDF 内的测试码，`step-5` 和 `qwen4-max` 分别通过 Chat 的 `video_url` 和 Messages 的 `video` 块识别了同一段 MP4。
+- `longcat-2.5` 使用 `thinking.type` 开关。实测 `disabled` 清除思考输出，`enabled` 返回思考内容。`hy4-flash` 通过显式 `reasoning_effort` 验证 `none` 与 `high`。`qwen4-max` 通过 Messages 验证关闭思考、adaptive thinking 和 `output_config.effort`。Go 目录只确认 `step-5` 支持思考，非法强度标签也返回成功，因此仅声明常开。
+- `step-5` SSE 在正文及结束原因帧中可先报告零用量，随后在 `choices: []` 帧报告最终计数。该模型的流式用量按快照读取，非流式复用原有 JSON 用量配置。回归样本验证末尾实际计数可以覆盖中途零值。
+- 实时目录已移除 `beam-free`、`crouton-alpha-free`、`glm-5.2`、`kimi-k2.7-code`、`longcat-2.0`、`step-5-preview`。Vulcan Code 同步移除这六条套餐模型规则。官方另列出 [Beam Contributor 的工作区隐私设置与地区要求](https://opencode.ai/docs/console/go/#enable-restricted-models)。

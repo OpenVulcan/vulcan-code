@@ -80,35 +80,54 @@ fn native_media_mime_precedence_preserves_independent_configuration() {
     );
 }
 
-/// Replays the recorded preview prefix and the release stream through their signed usage profiles.
-/// 通过签名用量配置重放预览版的前两帧和正式版的完整响应流。
+/// Replays Step 5 usage captures against the signed profiles of the routes that produced them.
+/// 使用各采集线路的签名用量配置重放 Step 5 的用量帧。
 #[test]
-fn stepfun_plan_step5_cumulative_usage_does_not_freeze_on_first_chunk() {
-    // Resolve each capture against its actual entry so the preview and release can evolve independently.
-    // 按采集时的实际入口解析每份样本，使预览版和正式版能够独立演进。
+fn step5_cumulative_usage_does_not_freeze_on_first_chunk() {
+    // Resolve each capture through the real provider, service entry, and credential profile.
+    // 通过真实的供应商、服务入口和凭据档解析每份样本。
     let manifests = crate::provider_manifest::load_bundled_resolved_manifests();
-    let manifest = manifests.get("stepfun").expect("StepFun must be bundled");
-    for (entry, model, capture, frame_count, expected_usage) in [
+    for (provider, entry, credential, model, capture, frame_count, expected_usage) in [
         (
+            "stepfun",
             "step-plan",
+            "plan-key",
             "step-5-preview",
             include_str!("fixtures/stepfun-step5-cumulative.sse"),
             2,
             [22862, 1, 22863, 0, 0],
         ),
         (
+            "stepfun",
             "international-step-plan",
+            "plan-key",
             "step-5",
             include_str!("fixtures/stepfun-step5-international-plan.sse"),
             4,
             [26, 3, 29, 0, 1],
         ),
+        (
+            "opencode-go",
+            "go-api",
+            "api-key",
+            "step-5",
+            include_str!("fixtures/opencode-go-step-5.sse"),
+            3,
+            [25, 141, 166, 0, 132],
+        ),
     ] {
-        let route = bundled_manifest_route("stepfun", entry, OPENAI_CHAT_PROFILE_ID);
+        // The model-level Go override must replace the compiled Chat route's final usage profile.
+        // Go 的模型级配置必须替换已编译 Chat 线路的最终用量配置。
+        let manifest = manifests
+            .get(provider)
+            .expect("capture provider must be bundled");
+        // Start with the actual route default before applying the exact model binding.
+        // 应用精确模型绑定之前先读取实际线路的默认配置。
+        let route = bundled_manifest_route(provider, entry, OPENAI_CHAT_PROFILE_ID);
         let profiles = resolve_usage_extraction_chain(
             manifest,
             entry,
-            Some("plan-key"),
+            Some(credential),
             model,
             OPENAI_CHAT_PROFILE_ID,
             route.protocol_route.usage_extraction_profiles,
@@ -168,7 +187,7 @@ fn stepfun_plan_step5_cumulative_usage_does_not_freeze_on_first_chunk() {
         );
         assert!(
             !accumulator.is_final(),
-            "StepFun SSE usage records must remain snapshots until the protocol terminates"
+            "Step 5 SSE usage records must remain snapshots until the protocol terminates"
         );
         assert!(accumulator.validation_flags().is_empty());
     }

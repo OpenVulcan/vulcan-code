@@ -15,6 +15,29 @@
   },
   "models": [
     {
+      "key": "beam-contributor",
+      "aliases": [
+        "reflection/beam-1.0-501b-a23b"
+      ],
+      "context_window": 1048576,
+      "input_modalities": [
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 131072,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
       "key": "beam-free",
       "aliases": [],
       "context_window": 1048576,
@@ -1323,6 +1346,29 @@
       ]
     },
     {
+      "key": "glm-5.4",
+      "aliases": [
+        "zhipuai/glm-5.4"
+      ],
+      "context_window": 1000000,
+      "input_modalities": [
+        "file",
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 131072,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    {
       "key": "gpt-5.3-codex",
       "aliases": [
         "openai/gpt-5.3-codex-20260224",
@@ -1947,6 +1993,27 @@
       ]
     },
     {
+      "key": "hy4-flash",
+      "aliases": [
+        "tencent/hy4-flash"
+      ],
+      "context_window": 1048576,
+      "input_modalities": [
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 65536,
+      "reasoning": "native",
+      "reasoning_control": "toggle",
+      "reasoning_efforts": [
+        "none",
+        "high"
+      ]
+    },
+    {
       "key": "hy4-preview",
       "aliases": [
         "tencent/hy4-preview"
@@ -2316,6 +2383,27 @@
       ]
     },
     {
+      "key": "longcat-2.5",
+      "aliases": [
+        "meituan/longcat-2.5"
+      ],
+      "context_window": 1048576,
+      "input_modalities": [
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 262144,
+      "reasoning": "native",
+      "reasoning_control": "toggle",
+      "reasoning_efforts": [
+        "none",
+        "adaptive"
+      ]
+    },
+    {
       "key": "mimo-v2.5",
       "aliases": [
         "xiaomi/mimo-v2.5"
@@ -2552,6 +2640,30 @@
         "text"
       ],
       "output_limit": 128000,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
+      "key": "minimax-m4",
+      "aliases": [
+        "minimax/minimax-m4"
+      ],
+      "context_window": 1000000,
+      "input_modalities": [
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 262144,
       "reasoning": "native",
       "reasoning_control": "effort_selection",
       "reasoning_efforts": [

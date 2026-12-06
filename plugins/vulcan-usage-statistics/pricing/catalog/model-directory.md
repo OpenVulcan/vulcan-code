@@ -1,6 +1,6 @@
 # 用量统计随包模型清单
 
-随包共 **217** 个模型组，其中 **191** 组有美元或人民币参考价，**26** 组待配置。用量记录中的其他模型会另外进入费用表，也可以在搜索栏输入完整模型 ID 后直接编辑。
+随包共 **222** 个模型组，其中 **191** 组有美元或人民币参考价，**31** 组待配置。用量记录中的其他模型会另外进入费用表，也可以在搜索栏输入完整模型 ID 后直接编辑。
 
 费用表按模型组共用一份配置。匹配时取最后一个斜杠后的模型 ID，忽略英文字母大小写。先匹配精确型号或别名，再按连字符边界匹配最长的已知型号段。例如 glm-5.3-flash-xxx 优先匹配 glm-5.3-flash。日期、Preview 和 Claude 兼容写法也按规则归组。别名栏只列需要单独映射的名称。
 
@@ -12,6 +12,7 @@
 
 | 定价模型组 | 随包参考价 | 已声明别名 |
 | --- | --- | --- |
+| `beam-contributor` | 待配置 | `beam-1.0-501b-a23b` |
 | `beam-free` | USD | — |
 | `claude-fable-5` | USD | `claude-5-fable-20260609` |
 | `claude-fable-5-1` | USD | `fable-5.1`、`fable5-1` |
@@ -78,6 +79,7 @@
 | `glm-5.3` | USD | — |
 | `glm-5.3-flash` | USD | — |
 | `glm-5.3-flashx` | USD | — |
+| `glm-5.4` | 待配置 | — |
 | `glm-5v-turbo` | USD | — |
 | `gpt-5.4` | USD | — |
 | `gpt-5.4-mini` | USD | — |
@@ -121,6 +123,7 @@
 | `hy3` | USD | `hunyuan-hy3` |
 | `hy3-paid` | USD | — |
 | `hy4` | CNY | — |
+| `hy4-flash` | 待配置 | — |
 | `iceman-contributor-free` | USD | — |
 | `inkling` | USD | — |
 | `inkling-small` | USD | — |
@@ -142,6 +145,7 @@
 | `ling-3.0-flash-sante:free` | USD | — |
 | `longcat-2.0` | USD / CNY | — |
 | `longcat-2.0:free` | USD | — |
+| `longcat-2.5` | 待配置 | — |
 | `magistral-medium` | USD | — |
 | `magistral-small` | USD | — |
 | `mimo-v2-flash` | USD | — |
@@ -159,6 +163,7 @@
 | `minimax-m2.7-highspeed` | USD | — |
 | `minimax-m3` | USD | — |
 | `minimax-m3.1-flash` | USD | — |
+| `minimax-m4` | 待配置 | — |
 | `mistral-large-3-2512` | USD | — |
 | `mistral-medium-3.1` | USD | — |
 | `mistral-medium-3.5` | USD | — |
