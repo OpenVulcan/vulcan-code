@@ -1,7 +1,7 @@
 {
   "schema_version": "vulcan.core-models.v1",
-  "revision": 13,
-  "published_at": "2026-12-04T13:37:05Z",
+  "revision": 14,
+  "published_at": "2026-12-06T12:58:13Z",
   "models": [
     {
       "model_id": "beam-free",
@@ -3188,6 +3188,145 @@
       },
       "verification": "verified",
       "provenance_ref": "https://opencode.ai/inference/go/v1/models"
+    },
+    {
+      "model_id": "claude-fable-5.2",
+      "display_name": "Claude Fable 5.2",
+      "vendor": "anthropic",
+      "capabilities": {
+        "operations": [
+          "conversation_respond"
+        ],
+        "input_resources": [
+          "image",
+          "file"
+        ],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh",
+          "max"
+        ],
+        "context_limit": 1000000,
+        "output_limit": 128000
+      },
+      "verification": "verified",
+      "provenance_ref": "https://go.open-design.ai/models/claude-fable-5-2/"
+    },
+    {
+      "model_id": "gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon",
+      "vendor": "google",
+      "capabilities": {
+        "operations": [
+          "conversation_respond"
+        ],
+        "input_resources": [
+          "image",
+          "file",
+          "audio",
+          "video"
+        ],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "context_limit": 1048000
+      },
+      "verification": "verified",
+      "provenance_ref": "https://go.open-design.ai/models/gemini-4-carbon/"
+    },
+    {
+      "model_id": "gemini-4-hydrogen",
+      "display_name": "Gemini 4 Hydrogen",
+      "vendor": "google",
+      "capabilities": {
+        "operations": [
+          "conversation_respond"
+        ],
+        "input_resources": [
+          "image",
+          "file",
+          "audio",
+          "video"
+        ],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "context_limit": 1048000
+      },
+      "verification": "verified",
+      "provenance_ref": "https://go.open-design.ai/models/gemini-4-hydrogen/"
+    },
+    {
+      "model_id": "gemini-4-neon",
+      "display_name": "Gemini 4 Neon",
+      "vendor": "google",
+      "capabilities": {
+        "operations": [
+          "conversation_respond"
+        ],
+        "input_resources": [
+          "image",
+          "file",
+          "audio",
+          "video"
+        ],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high",
+          "xhigh"
+        ],
+        "context_limit": 1048000
+      },
+      "verification": "verified",
+      "provenance_ref": "https://go.open-design.ai/models/gemini-4-neon/"
+    },
+    {
+      "model_id": "muse-ember-1.0",
+      "display_name": "Muse Ember 1.0",
+      "vendor": "meta",
+      "capabilities": {
+        "operations": [
+          "conversation_respond"
+        ],
+        "input_resources": [
+          "image",
+          "file",
+          "audio",
+          "video"
+        ],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "context_limit": 1048000
+      },
+      "verification": "verified",
+      "provenance_ref": "https://go.open-design.ai/models/muse-ember-1-0/"
     }
   ],
   "provenance": {
@@ -3293,6 +3432,30 @@
       {
         "url": "builtin:opencode-go.live-catalog.2026-12-04",
         "note": "The authenticated Go model catalog and live requests verify Beam Contributor, GLM-5.4, Hy4 Flash, LongCat-2.5, and MiniMax M4. LongCat publishes its native total context and output limit separately."
+      },
+      {
+        "url": "https://amr-link.open-design.ai/v1/models?all=true",
+        "note": "OpenDesign publishes Claude Fable 5.2, Gemini 4 Carbon, Hydrogen and Neon, and Muse Ember 1.0. Model-specific published documentation supplies modalities and efforts; plan-specific output budgets are declared on the OpenDesign routes."
+      },
+      {
+        "url": "https://go.open-design.ai/models/claude-fable-5-2/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gemini-4-carbon/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gemini-4-hydrogen/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gemini-4-neon/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/muse-ember-1-0/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
       },
       {
         "url": "https://longcat.chat/platform/docs/api/model-params",

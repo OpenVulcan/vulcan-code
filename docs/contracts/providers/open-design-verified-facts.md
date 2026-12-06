@@ -323,3 +323,24 @@ Logo 原样取自指定仓库 `apps/web/public/logo.svg`，复制为前端
   实际 MIME 未验证。参考图编辑不开放，因为 Link 没有 `/images/edits`。超时 330 秒，与官方客户端一致。
 - 首次在 Plus 及以上套餐成功生成后，必须回填请求与响应形状并据实修正本节。
 - **未能验证。** Plus 及以上套餐独有的对话模型无法用 Go Key 调用，不创建规则。
+
+## 2026-12-04 套餐目录与新模型
+
+Go API Key 的普通 `GET /v1/models` 返回 15 个启用项，`?all=true` 返回 64 个目录项。随包清单 revision 13 继续以普通目录的返回结果决定账号可用性。会话容量和输出上限优先采用目录的 `context_limit` 和 `output_budget`。`context_budget` 留给上游客户端使用。
+
+- `minimax-m4` 在 Go 账号启用。用实际 Key 验证 Chat SSE 正常结束并报告用量，low / medium / high / xhigh / max 均获接受。目录声明纯文本输入，上下文 1000000、输出 32000。实测请求即使携带 `json_schema` 或 `json_object` 仍可返回普通文本，因此结构化输出声明为 `unsupported`。
+- `glm-5.3-flashx` 已从两份目录消失，Chat 请求返回 404 `model_not_found`。清单移除该精确模型规则。
+- 以下对话模型以实时全量目录和模型接口文档定参。Go Key 对 `gpt-6.2-sol` 返回 403 `tier_request_kind_not_entitled`，其他高阶账号的生成结果尚待实测。证据修订为 `open-design.catalog-tier.2026-12-04`。
+
+| 模型 ID | 协议 | 输出预算 | 思考档位 |
+| --- | --- | ---: | --- |
+| `gpt-6.2-sol`、`gpt-6.2-astra` | Responses | 32000 | low / medium / high / xhigh / max |
+| `claude-fable-5.2` | Messages | 32000 | low / medium / high / xhigh / max |
+| `gemini-4-carbon`、`gemini-4-hydrogen`、`gemini-4-neon` | Chat | 64000 | low / medium / high / xhigh |
+| `glm-5.4`、`hy4-flash` | Chat | 32000、64000 | low / medium / high |
+| `muse-ember-1.0` | Chat | 128000 | low / medium / high |
+| `qwen4-max` | Chat | 32000 | none / low / medium / high |
+
+Gemini 4 三款及 Muse Ember 在会话线路上声明图片、文件和音频，Qwen4 Max 声明图片。视频输入仍需验证 OpenDesign Chat 对应请求字段的投影。
+
+`magi-2` 的目录记录显示视频输出且 Go 账号 `enabled: true`。[官方媒体验证路径](https://go.open-design.ai/models/magi-2/#api) 使用独立的 `amr-api.open-design.ai`，任务创建带 `Idempotency-Key`，状态和 MP4 下载需要鉴权。现有 Go Key 对测试状态和内容查询均返回 403。本次将其保留在取证记录中，视频扩展接入仍缺可用凭据和创建到下载的验证。新一批图像、音视频型号的专用调用也尚待对应套餐验收。

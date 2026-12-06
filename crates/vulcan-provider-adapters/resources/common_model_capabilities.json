@@ -151,6 +151,29 @@
       ]
     },
     {
+      "key": "claude-fable-5.2",
+      "aliases": [],
+      "context_window": 1000000,
+      "input_modalities": [
+        "file",
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 128000,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
       "key": "claude-haiku-4-5",
       "aliases": [],
       "context_window": 200000,
@@ -1177,6 +1200,75 @@
         "low",
         "medium",
         "high"
+      ]
+    },
+    {
+      "key": "gemini-4-carbon",
+      "aliases": [],
+      "context_window": 1048000,
+      "input_modalities": [
+        "audio",
+        "file",
+        "image",
+        "text",
+        "video"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "key": "gemini-4-hydrogen",
+      "aliases": [],
+      "context_window": 1048000,
+      "input_modalities": [
+        "audio",
+        "file",
+        "image",
+        "text",
+        "video"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
+      ]
+    },
+    {
+      "key": "gemini-4-neon",
+      "aliases": [],
+      "context_window": 1048000,
+      "input_modalities": [
+        "audio",
+        "file",
+        "image",
+        "text",
+        "video"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh"
       ]
     },
     {
@@ -2754,6 +2846,28 @@
       ],
       "reasoning": "unsupported",
       "reasoning_control": "unknown"
+    },
+    {
+      "key": "muse-ember-1.0",
+      "aliases": [],
+      "context_window": 1048000,
+      "input_modalities": [
+        "audio",
+        "file",
+        "image",
+        "text",
+        "video"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high"
+      ]
     },
     {
       "key": "muse-spark-1.1",

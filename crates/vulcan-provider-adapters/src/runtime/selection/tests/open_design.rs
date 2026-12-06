@@ -198,15 +198,15 @@ fn open_design_routes_gpt_to_responses_and_claude_to_messages() {
     }
 }
 
-/// Checks verified media wire shapes and private-path isolation; returns unit on success.
-/// 检查已验证媒体线路形状与私有路径隔离；验证成功返回单元值。
+/// Checks declared media wire shapes and private-path isolation; returns unit on success.
+/// 检查已声明媒体线路的编码形状与私有路径隔离；验证成功返回单元值。
 #[test]
-fn open_design_encodes_verified_media_without_private_paths() {
+fn open_design_encodes_declared_media_without_private_paths() {
     // Production selection freezes the model-specific resource constraints as well as the route.
     // 生产选择链同时冻结模型专属资源约束与线路。
     let (runtime, configuration) = open_design_runtime(&[
         "deepseek-v4.1-flash",
-        "glm-5.3-flashx",
+        "gemini-4-carbon",
         "claude-haiku-5.5",
         "mimo-v2.6-pro",
     ]);
@@ -225,7 +225,7 @@ fn open_design_encodes_verified_media_without_private_paths() {
             json!("data:image/png;base64,aGVsbG8="),
         ),
         (
-            "glm-5.3-flashx",
+            "gemini-4-carbon",
             ResourceKind::File,
             "application/pdf",
             "file",

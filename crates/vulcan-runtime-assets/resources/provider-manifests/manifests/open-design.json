@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "open-design",
-  "revision": 12,
-  "published_at": "2026-11-24T13:58:34Z",
+  "revision": 13,
+  "published_at": "2026-12-04T13:37:05Z",
   "engine_contract": {
     "minimum_manifest_engine": 1,
     "required_protocol_profiles": [
@@ -310,38 +310,6 @@
       "capabilities": {
         "evidence_revision": "open-design.official-efforts.2026-11-07"
       },
-      "provenance_ref": "builtin:open-design.gateway.2026-10-14",
-      "protocol_capabilities": {
-        "openai-chat-completions.v1": {
-          "structured_output": "json_schema",
-          "evidence_revision": "open-design.chat-json-schema.2026-11-07"
-        }
-      }
-    },
-    {
-      "rule_id": "glm-5.3-flashx",
-      "matcher": {
-        "kind": "exact",
-        "value": "glm-5.3-flashx"
-      },
-      "core_model_ref": "glm-5.3-flashx",
-      "display_name": "GLM-5.3 Flash-X",
-      "supported_protocols": [
-        "openai-chat-completions.v1"
-      ],
-      "selected_protocol": "openai-chat-completions.v1",
-      "capabilities": {
-        "evidence_revision": "open-design.official-efforts.2026-11-07"
-      },
-      "input_resource_constraints": [
-        {
-          "resource_kind": "file",
-          "accepted_mime_types": [
-            "application/pdf"
-          ],
-          "reference_policy": "local_only"
-        }
-      ],
       "provenance_ref": "builtin:open-design.gateway.2026-10-14",
       "protocol_capabilities": {
         "openai-chat-completions.v1": {
@@ -858,6 +826,254 @@
       },
       "provenance_ref": "builtin:open-design.catalog-tier.2026-11-07",
       "request_profile_refs": []
+    },
+    {
+      "rule_id": "minimax-m4",
+      "matcher": {
+        "kind": "exact",
+        "value": "minimax-m4"
+      },
+      "core_model_ref": "minimax-m4",
+      "display_name": "MiniMax M4",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": [],
+        "output_limit": 32000,
+        "structured_output": "unsupported",
+        "evidence_revision": "open-design.minimax-m4.2026-12-04"
+      },
+      "provenance_ref": "builtin:open-design.minimax-m4.2026-12-04"
+    },
+    {
+      "rule_id": "gpt-6.2-sol",
+      "matcher": {
+        "kind": "exact",
+        "value": "gpt-6.2-sol"
+      },
+      "core_model_ref": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "supported_protocols": [
+        "openai-responses.v1"
+      ],
+      "selected_protocol": "openai-responses.v1",
+      "capabilities": {
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/gpt-6-2-sol/",
+      "request_profile_refs": []
+    },
+    {
+      "rule_id": "gpt-6.2-astra",
+      "matcher": {
+        "kind": "exact",
+        "value": "gpt-6.2-astra"
+      },
+      "core_model_ref": "gpt-6.2-astra",
+      "display_name": "GPT-6.2 Astra",
+      "supported_protocols": [
+        "openai-responses.v1"
+      ],
+      "selected_protocol": "openai-responses.v1",
+      "capabilities": {
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/gpt-6-2-astra/",
+      "request_profile_refs": []
+    },
+    {
+      "rule_id": "claude-fable-5.2",
+      "matcher": {
+        "kind": "exact",
+        "value": "claude-fable-5.2"
+      },
+      "core_model_ref": "claude-fable-5.2",
+      "display_name": "Claude Fable 5.2",
+      "supported_protocols": [
+        "anthropic-messages.v1"
+      ],
+      "selected_protocol": "anthropic-messages.v1",
+      "capabilities": {
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/claude-fable-5-2/",
+      "request_profile_refs": [
+        "open-design.anthropic.adaptive-effort.v1"
+      ]
+    },
+    {
+      "rule_id": "gemini-4-carbon",
+      "matcher": {
+        "kind": "exact",
+        "value": "gemini-4-carbon"
+      },
+      "core_model_ref": "gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": [
+          "image",
+          "file",
+          "audio"
+        ],
+        "output_limit": 64000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/gemini-4-carbon/"
+    },
+    {
+      "rule_id": "gemini-4-hydrogen",
+      "matcher": {
+        "kind": "exact",
+        "value": "gemini-4-hydrogen"
+      },
+      "core_model_ref": "gemini-4-hydrogen",
+      "display_name": "Gemini 4 Hydrogen",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": [
+          "image",
+          "file",
+          "audio"
+        ],
+        "output_limit": 64000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/gemini-4-hydrogen/"
+    },
+    {
+      "rule_id": "gemini-4-neon",
+      "matcher": {
+        "kind": "exact",
+        "value": "gemini-4-neon"
+      },
+      "core_model_ref": "gemini-4-neon",
+      "display_name": "Gemini 4 Neon",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": [
+          "image",
+          "file",
+          "audio"
+        ],
+        "output_limit": 64000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/gemini-4-neon/"
+    },
+    {
+      "rule_id": "glm-5.4",
+      "matcher": {
+        "kind": "exact",
+        "value": "glm-5.4"
+      },
+      "core_model_ref": "glm-5.4",
+      "display_name": "GLM-5.4",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": [],
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "context_limit": 1048000,
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/glm-5-4/"
+    },
+    {
+      "rule_id": "hy4-flash",
+      "matcher": {
+        "kind": "exact",
+        "value": "hy4-flash"
+      },
+      "core_model_ref": "hy4-flash",
+      "display_name": "Hy4 Flash",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "context_limit": 1048000,
+        "output_limit": 64000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/hy4-flash/"
+    },
+    {
+      "rule_id": "muse-ember-1.0",
+      "matcher": {
+        "kind": "exact",
+        "value": "muse-ember-1.0"
+      },
+      "core_model_ref": "muse-ember-1.0",
+      "display_name": "Muse Ember 1.0",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": [
+          "image",
+          "file",
+          "audio"
+        ],
+        "output_limit": 128000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/muse-ember-1-0/"
+    },
+    {
+      "rule_id": "qwen4-max",
+      "matcher": {
+        "kind": "exact",
+        "value": "qwen4-max"
+      },
+      "core_model_ref": "qwen4-max",
+      "display_name": "Qwen4 Max",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": [
+          "image"
+        ],
+        "reasoning_efforts": [
+          "none",
+          "low",
+          "medium",
+          "high"
+        ],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-04"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/qwen4-max/"
     }
   ],
   "usage_profiles": [],
@@ -1713,8 +1929,56 @@
       {
         "url": "builtin:open-design.catalog-tier.2026-11-07",
         "note": "Plus, Pro and Max chat models declared by user decision without live calls (a Go key cannot reach them): context, output and input modalities from the 2026-11-07 ?all=true catalog, with video input left out as on the other Chat models; protocols follow the family rule (GPT Responses, Claude Messages, others Chat). Reasoning levels follow the vendors: GPT and Claude low/medium/high/xhigh/max (official manifests), Kimi K3 low/high/max (official Kimi manifest, also used for K3.1 Pro), Gemini low/medium/high, Hy4 high or no_think (Tencent chat template). Grok 4.7 and the Muse models publish no effort control, so no effort is sent. The plain catalog shows each model only to entitled plans."
+      },
+      {
+        "url": "builtin:open-design.minimax-m4.2026-12-04",
+        "note": "Go API Key completed streaming MiniMax M4 Chat requests. The model returns text, ignores strict JSON Schema and JSON Object, and accepted low, medium, high, xhigh and max. The authenticated directory reports text input, 1,000,000 context and 32,000 output."
+      },
+      {
+        "url": "builtin:open-design.catalog-tier.2026-12-04",
+        "note": "Authenticated plan and full catalogs report exact IDs, allowed modalities and output budgets. Higher-tier declarations use the service's model-specific protocol and effort documentation; authorization continues to come from the plain models endpoint. GPT-6.2 Sol returns tier_request_kind_not_entitled on the available Go key. GLM-5.3 Flash-X is absent from both lists and returns model_not_found."
+      },
+      {
+        "url": "https://go.open-design.ai/models/claude-fable-5-2/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gemini-4-carbon/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gemini-4-hydrogen/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gemini-4-neon/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/glm-5-4/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gpt-6-2-astra/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/gpt-6-2-sol/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/hy4-flash/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/muse-ember-1-0/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "https://go.open-design.ai/models/qwen4-max/",
+        "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
       }
     ],
-    "verified_at": "2026-11-07T00:00:00Z"
+    "verified_at": "2026-12-04T13:35:57Z"
   }
 }

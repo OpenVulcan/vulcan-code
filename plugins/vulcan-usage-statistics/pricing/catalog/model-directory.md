@@ -1,6 +1,6 @@
 # 用量统计随包模型清单
 
-随包共 **222** 个模型组，其中 **191** 组有美元或人民币参考价，**31** 组待配置。用量记录中的其他模型会另外进入费用表，也可以在搜索栏输入完整模型 ID 后直接编辑。
+随包共 **227** 个模型组，其中 **191** 组有美元或人民币参考价，**36** 组待配置。用量记录中的其他模型会另外进入费用表，也可以在搜索栏输入完整模型 ID 后直接编辑。
 
 费用表按模型组共用一份配置。匹配时取最后一个斜杠后的模型 ID，忽略英文字母大小写。先匹配精确型号或别名，再按连字符边界匹配最长的已知型号段。例如 glm-5.3-flash-xxx 优先匹配 glm-5.3-flash。日期、Preview 和 Claude 兼容写法也按规则归组。别名栏只列需要单独映射的名称。
 
@@ -16,6 +16,7 @@
 | `beam-free` | USD | — |
 | `claude-fable-5` | USD | `claude-5-fable-20260609` |
 | `claude-fable-5-1` | USD | `fable-5.1`、`fable5-1` |
+| `claude-fable-5-2` | 待配置 | — |
 | `claude-haiku-4-5` | USD | — |
 | `claude-haiku-5-5` | USD | — |
 | `claude-mythos-5` | USD | — |
@@ -69,6 +70,9 @@
 | `gemini-3.7-flash` | USD | — |
 | `gemini-3.8-flash` | USD | — |
 | `gemini-4-argon` | USD | — |
+| `gemini-4-carbon` | 待配置 | — |
+| `gemini-4-hydrogen` | 待配置 | — |
+| `gemini-4-neon` | 待配置 | — |
 | `glm-4.6` | USD | — |
 | `glm-4.7` | USD | — |
 | `glm-5` | USD | — |
@@ -175,6 +179,7 @@
 | `moonshot-v1-32k-vision` | USD | — |
 | `moonshot-v1-8k` | 待配置 | — |
 | `moonshot-v1-8k-vision` | USD | — |
+| `muse-ember-1.0` | 待配置 | — |
 | `muse-spark-1.1` | USD | — |
 | `muse-spark-1.2` | USD | — |
 | `muse-spark-1.2-contributor` | USD | — |
