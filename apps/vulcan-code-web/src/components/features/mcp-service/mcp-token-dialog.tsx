@@ -14,6 +14,9 @@ export interface McpTokenDialogProps {
   clientName: string;
   token: string;
   endpointUrl?: string;
+  // An active LAN endpoint can be selected for snippets destined for another device.
+  // 配置片段用于其他设备时，可以选择活动的局域网端点。
+  lanEndpointUrl?: string;
   onClose: () => void;
 }
 
@@ -22,6 +25,9 @@ export interface McpTokenDialogProps {
 export function McpTokenDialog(props: McpTokenDialogProps) {
   const { t } = useI18n();
   const [kind, setKind] = React.useState<McpSnippetKind>("claude");
+  // Keep local snippets as the default even if LAN is enabled.
+  // 即使已开启局域网，也默认生成本机连接片段。
+  const [useLan, setUseLan] = React.useState(false);
   const copy = async (text: string) => {
     try {
       await copyText(text);
@@ -30,7 +36,10 @@ export function McpTokenDialog(props: McpTokenDialogProps) {
       toast.error(t("mcpService.copyFailed"));
     }
   };
-  const snippet = props.endpointUrl ? connectionSnippet(kind, props.endpointUrl, props.token) : null;
+  // A retired LAN endpoint can no longer be selected for a snippet.
+  // 已停用的局域网端点不能再用于配置片段。
+  const endpointUrl = useLan && props.lanEndpointUrl ? props.lanEndpointUrl : props.endpointUrl;
+  const snippet = endpointUrl ? connectionSnippet(kind, endpointUrl, props.token) : null;
   return (
     <Dialog open onOpenChange={(open) => { if (!open) props.onClose(); }}>
       <DialogContent data-mcp-token-dialog="" size="lg">
@@ -51,6 +60,12 @@ export function McpTokenDialog(props: McpTokenDialogProps) {
           </section>
           <section className="vk-mcp-block">
             <span className="vk-mcp-block-title">{t("mcpService.token.connect")}</span>
+            {props.endpointUrl && props.lanEndpointUrl ? (
+              <SegmentedControl aria-label={t("mcpService.endpoint.title")} onValueChange={(value) => setUseLan(value === "lan")} value={useLan ? "lan" : "local"}>
+                <SegmentedControlItem value="local">{t("mcpService.endpoint.url")}</SegmentedControlItem>
+                <SegmentedControlItem value="lan">{t("mcpService.endpoint.lanUrl")}</SegmentedControlItem>
+              </SegmentedControl>
+            ) : null}
             {snippet ? <>
               <SegmentedControl aria-label={t("mcpService.token.connect")} onValueChange={(value) => setKind(value as McpSnippetKind)} value={kind}>
                 <SegmentedControlItem value="claude">{t("mcpService.snippet.claude")}</SegmentedControlItem>

@@ -47,6 +47,7 @@ impl FakeBackend {
         Arc::new(Self {
             configuration: Mutex::new(PersistedMcpServiceConfiguration {
                 enabled: true,
+                lan_ip: None,
                 clients: vec![
                     client("full", FULL_TOKEN, full_grant(), vec![media_grant()]),
                     client(

@@ -1,4 +1,5 @@
 use super::*;
+use std::net::IpAddr;
 
 /// Maximum number of MCP clients one installation may register.
 /// 一个安装可登记的最大 MCP 客户端数。
@@ -33,6 +34,10 @@ pub struct PersistedMcpServiceConfiguration {
     /// `/mcp` 端点是否接受任何已认证请求。
     #[serde(default)]
     pub enabled: bool,
+    /// Optional private interface address for the additional MCP HTTP listener.
+    /// MCP HTTP 附加监听器的可选私有网卡地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_ip: Option<IpAddr>,
     /// Registered clients in creation order.
     /// 按创建顺序排列的已登记客户端。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -43,8 +48,33 @@ impl PersistedMcpServiceConfiguration {
     /// Returns whether nothing was configured, so the field stays out of the saved file.
     /// 判断是否未做任何配置，使该字段不写入保存文件。
     pub fn is_default(&self) -> bool {
-        !self.enabled && self.clients.is_empty()
+        !self.enabled && self.lan_ip.is_none() && self.clients.is_empty()
     }
+
+    /// Returns the configured LAN address only while the MCP service is enabled.
+    /// 仅在 MCP 服务启用时返回配置的局域网地址。
+    pub fn active_lan_ip(&self) -> Option<IpAddr> {
+        self.lan_ip.filter(|_| self.enabled)
+    }
+}
+
+/// Validates a literal `ip` for an explicitly selected LAN interface.
+/// 校验显式选择的局域网网卡字面地址 `ip`。
+/// Returns success for private IPv4 and unique-local IPv6 addresses, or an English configuration error.
+/// IPv4 私网和 IPv6 唯一本地地址返回成功，其他地址返回英文配置错误。
+pub fn validate_mcp_service_lan_ip(ip: IpAddr) -> Result<(), String> {
+    // Admit specific private interfaces only, so enabling the listener cannot bind every adapter.
+    // 只允许指定私网网卡，避免启用监听时绑定全部适配器。
+    let is_private = match ip {
+        IpAddr::V4(address) => address.is_private(),
+        IpAddr::V6(address) => address.is_unique_local(),
+    };
+    if !is_private {
+        return Err(String::from(
+            "The MCP LAN address must be a private IPv4 or unique-local IPv6 address.",
+        ));
+    }
+    Ok(())
 }
 
 /// One external AI client allowed to call the MCP endpoint with its own bearer token.
@@ -223,6 +253,7 @@ pub fn normalize_mcp_service_configuration(
     }
     Ok(PersistedMcpServiceConfiguration {
         enabled: configuration.enabled,
+        lan_ip: configuration.lan_ip,
         clients,
     })
 }
@@ -412,6 +443,7 @@ mod tests {
         let normalized = normalize_mcp_service_configuration(PersistedMcpServiceConfiguration {
             enabled: true,
             clients: vec![client("a", 'a'), client("b", 'b')],
+            ..Default::default()
         })
         .expect("valid configuration");
         assert_eq!(normalized.clients.len(), 2);
@@ -426,6 +458,7 @@ mod tests {
             normalize_mcp_service_configuration(PersistedMcpServiceConfiguration {
                 enabled: true,
                 clients: vec![candidate],
+                ..Default::default()
             })
             .is_err()
         );
@@ -436,6 +469,7 @@ mod tests {
         let duplicate = PersistedMcpServiceConfiguration {
             enabled: true,
             clients: vec![client("a", 'a'), client("b", 'a')],
+            ..Default::default()
         };
         assert!(normalize_mcp_service_configuration(duplicate).is_err());
         let mut uppercase = client("a", 'a');
@@ -444,8 +478,51 @@ mod tests {
             normalize_mcp_service_configuration(PersistedMcpServiceConfiguration {
                 enabled: false,
                 clients: vec![uppercase],
+                ..Default::default()
             })
             .is_err()
+        );
+    }
+
+    /// Verifies the opt-in address round trip and exact private-IP policy; takes no parameters and returns unit.
+    /// 验证显式配置地址的往返序列化与精确私网 IP 规则；无参数，返回单元值。
+    #[test]
+    fn lan_ip_is_optional_private_and_retained_while_disabled() {
+        for ip in ["192.168.0.11", "10.1.2.3", "172.31.0.2", "fd00::2"] {
+            assert!(
+                validate_mcp_service_lan_ip(ip.parse().unwrap()).is_ok(),
+                "{ip}"
+            );
+        }
+        for ip in [
+            "0.0.0.0",
+            "127.0.0.1",
+            "8.8.8.8",
+            "224.0.0.1",
+            "::",
+            "::1",
+            "::ffff:10.1.2.3",
+            "2001:4860::8888",
+        ] {
+            assert!(
+                validate_mcp_service_lan_ip(ip.parse().unwrap()).is_err(),
+                "{ip}"
+            );
+        }
+        // Legacy settings have no additional listener to start.
+        // 旧有设置没有需要启动的附加监听器。
+        let old: PersistedMcpServiceConfiguration =
+            serde_json::from_value(serde_json::json!({"enabled": true})).unwrap();
+        assert_eq!(old.active_lan_ip(), None);
+        // A saved address is retained through normalization even with the master switch off.
+        // 即使总开关关闭，规范化也保留已保存的地址。
+        let saved: PersistedMcpServiceConfiguration =
+            serde_json::from_value(serde_json::json!({"lanIp": "192.168.0.11"})).unwrap();
+        assert!(!saved.is_default());
+        assert_eq!(saved.active_lan_ip(), None);
+        assert_eq!(
+            serde_json::to_value(normalize_mcp_service_configuration(saved).unwrap()).unwrap()["lanIp"],
+            "192.168.0.11"
         );
     }
 

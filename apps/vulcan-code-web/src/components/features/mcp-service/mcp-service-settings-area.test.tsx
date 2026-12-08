@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { McpServiceSettingsArea } from "./mcp-service-settings-area";
 import { emptySessionGrant } from "./mcp-service-model";
-import { createMcpClient, loadMcpCallDetail, loadMcpCallLogs, loadMcpService, rotateMcpClientToken, setMcpServiceEnabled, updateMcpClient } from "@/service/mcp-service-service";
+import { createMcpClient, loadMcpCallDetail, loadMcpCallLogs, loadMcpService, rotateMcpClientToken, setMcpServiceEnabled, setMcpServiceLanIp, updateMcpClient } from "@/service/mcp-service-service";
 import type { McpServiceSnapshot } from "@/types";
 
 vi.mock("@/i18n", async (importOriginal) => {
@@ -16,6 +16,7 @@ vi.mock("@/service/mcp-service-service", () => ({
   loadMcpCallLogs: vi.fn(),
   loadMcpCallDetail: vi.fn(),
   setMcpServiceEnabled: vi.fn(),
+  setMcpServiceLanIp: vi.fn(),
   createMcpClient: vi.fn(),
   updateMcpClient: vi.fn(),
   rotateMcpClientToken: vi.fn(),
@@ -65,6 +66,41 @@ it("lists clients and turns the endpoint on through the service", async () => {
   expect(setMcpServiceEnabled).toHaveBeenCalledWith(true);
 });
 
+// Saves and clears the opt-in listener through the same form while retaining the local endpoint.
+// 通过同一个表单保存和清除可选监听器，同时保留本机端点。
+it("publishes the returned LAN address and clears it with an empty IP", async () => {
+  // Fixtures represent a successful live bind followed by a return to local-only mode.
+  // 夹具表示实际绑定成功，之后恢复到仅本机模式。
+  const local = snapshot(true);
+  vi.mocked(loadMcpService).mockResolvedValue(local);
+  vi.mocked(setMcpServiceLanIp)
+    .mockResolvedValueOnce({ ...local, lanIp: "192.168.0.12", lanEndpointUrl: "http://192.168.0.12:17600/mcp" })
+    .mockResolvedValueOnce(local);
+  await act(async () => root.render(<McpServiceSettingsArea projects={[]} />));
+  // Send the same input events as a user editing the controlled field.
+  // 发送与用户编辑受控字段相同的输入事件。
+  const input = host.querySelector<HTMLInputElement>("[data-mcp-lan-ip]")!;
+  const nativeSetValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  await act(async () => {
+    nativeSetValue.call(input, "192.168.0.12");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  // The button performs a real form submission for both saving and removal.
+  // 保存和移除时均由按钮执行表单提交。
+  const save = host.querySelector<HTMLButtonElement>("[data-mcp-lan-save]")!;
+  await act(async () => save.click());
+  expect(setMcpServiceLanIp).toHaveBeenNthCalledWith(1, "192.168.0.12");
+  expect(host.querySelector("[data-mcp-lan-endpoint]")?.textContent).toBe("http://192.168.0.12:17600/mcp");
+  await act(async () => {
+    nativeSetValue.call(input, "");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await act(async () => save.click());
+  expect(setMcpServiceLanIp).toHaveBeenNthCalledWith(2, null);
+  expect(host.querySelector("[data-mcp-lan-endpoint]")).toBeNull();
+  expect(host.querySelector("[data-mcp-endpoint]")?.textContent).toBe(local.endpointUrl);
+});
+
 // Verifies that recording is opt-in and that matching rows load their detail on demand.
 // 验证日志必须显式开启，且匹配的记录仅在用户打开时加载详情。
 it("opts into recording and queries a client's calls by project and session", async () => {
@@ -107,7 +143,11 @@ it("opts into recording and queries a client's calls by project and session", as
 // A rotated token is shown once after confirmation and is gone from the page after the dialog closes.
 // 轮换的令牌在确认后展示一次，关闭对话框后不再出现在页面上。
 it("shows a rotated token once and forgets it on close", async () => {
-  vi.mocked(rotateMcpClientToken).mockResolvedValue({ snapshot: snapshot(false), clientId: "client-1", token: "vmcp_rotated" });
+  // Both endpoints are available when the newly issued token is shown.
+  // 展示新签发令牌时，两个端点均可使用。
+  const current = { ...snapshot(true), lanIp: "192.168.0.12", lanEndpointUrl: "http://192.168.0.12:17600/mcp" };
+  vi.mocked(loadMcpService).mockResolvedValue(current);
+  vi.mocked(rotateMcpClientToken).mockResolvedValue({ snapshot: current, clientId: "client-1", token: "vmcp_rotated" });
   await act(async () => root.render(<McpServiceSettingsArea projects={[]} />));
 
   const rotate = [...host.querySelectorAll("button")].find((button) => button.getAttribute("aria-label") === "mcpService.client.rotate")!;
@@ -117,6 +157,13 @@ it("shows a rotated token once and forgets it on close", async () => {
 
   expect(rotateMcpClientToken).toHaveBeenCalledWith("client-1");
   expect(document.querySelector("[data-mcp-token]")?.textContent).toBe("vmcp_rotated");
+  expect(document.querySelector("[data-mcp-snippet]")?.textContent).toContain(current.endpointUrl);
+  // Switch the snippet to the server-reported LAN address for a peer device.
+  // 为其他设备切换到服务返回的局域网地址来生成配置片段。
+  const lan = [...document.querySelectorAll<HTMLButtonElement>("[data-mcp-token-dialog] button")]
+    .find((button) => button.textContent === "mcpService.endpoint.lanUrl")!;
+  await act(async () => lan.click());
+  expect(document.querySelector("[data-mcp-snippet]")?.textContent).toContain(current.lanEndpointUrl);
   await act(async () => (document.querySelector("[data-mcp-token-done]") as HTMLButtonElement).click());
   expect(document.body.textContent).not.toContain("vmcp_rotated");
 });

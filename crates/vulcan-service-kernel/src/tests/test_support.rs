@@ -439,6 +439,7 @@ pub(crate) fn test_service_state_with_parent_session(
         vmm_controller_registry: Default::default(),
         browser_manager: crate::browser::BrowserManager::new(),
         mcp_server: None,
+        mcp_lan_endpoint: None,
     }
 }
 

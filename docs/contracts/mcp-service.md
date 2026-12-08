@@ -10,14 +10,16 @@ MCP 服务器）是两件事，互不共享配置。实现以下列源码为准�
 - 内核后端、设置 RPC 与安装：`crates/vulcan-service-kernel/src/mcp_service.rs`、`mcp_service/backend.rs`、
   `mcp_service/transcript.rs`；事件尾读 `conversation_events_v1.rs`（`read_session_events_after`）
 - 后台激活：`crates/vulcan-service-kernel/src/webui_prompt_context.rs`（`SubmissionActivation`）
-- HTTP 路由：`crates/vulcan-service-host/src/lib.rs`（`/mcp`）
+- HTTP 路由与监听生命周期：`crates/vulcan-service-host/src/lib.rs`、`crates/vulcan-service-kernel/src/mcp_service/lan.rs`
 - 媒体结果落盘：`crates/vulcan-agent-runtime/src/provider_tool_bridge/standalone.rs`
 - 界面：`apps/vulcan-code-web/src/components/features/mcp-service/`；TUI 镜像
   `apps/vulcan-code-tui/src/app/pages/mcp_service.rs`
 
 ## 传输与认证
 
-1. **端点。** 服务宿主已有的回环 HTTP 端口上的 `/mcp`，实现 MCP Streamable HTTP 的无状态子集：POST 一条
+1. **端点。** 本机通过 Core 回环 HTTP 端口访问 `/mcp`。已启用 MCP 且显式设置 `lanIp` 时，同一端口号另在
+   对应网卡上监听，专门提供 `/mcp`。局域网监听校验请求 Host 和 URI authority 指向其实际绑定的 IP 与端口。
+   工作台页面、RPC、事件和资源从回环端点访问。两种 MCP 地址实现 Streamable HTTP 的无状态子集，POST 一条
    JSON-RPC 消息。即时应答采用 `application/json`，通知返回 202。已认证的 `tools/call` 在客户端明确接受
    `text/event-stream` 且超过短请求等待时间时，通过原 POST 返回 SSE。流先发送注释，随后自动发送心跳注释，
    调用完成后发送同一请求 ID 的 JSON-RPC 结果并结束。断线会取消这条调用。心跳维持 HTTP 传输，客户端可以
@@ -30,7 +32,7 @@ MCP 服务器）是两件事，互不共享配置。实现以下列源码为准�
    比较摘要。服务关闭返回 503；令牌缺失或无效返回 401 并带 `WWW-Authenticate`；停用的客户端视为无效令牌。
    Core 的服务诊断日志用 `MissingToken` 区分缺失或格式错误的认证头，用 `InvalidToken` 标识未通过校验的令牌，并记录成功的手动轮换。诊断只含状态或客户端 ID。
 4. **TUI 不签发令牌。** TUI 的机密清理会清空所有令牌字段，因此新建客户端与轮换令牌只在 WebUI 提供；
-   TUI 只镜像端点开关、授权修改与删除。
+   TUI 镜像端点开关、局域网配置、授权修改与删除。
 
 ## 授权
 
@@ -119,10 +121,16 @@ CodeKit、Shell、知识库分组，在本页配置可选的项目限制与逐�
 
 设置中的入口称为「对外 AI 服务」；添加 Vulcan 自己调用的 MCP 服务器仍在插件管理。
 
-1. 配置位于全局配置 `mcpService`：开关、客户端清单（ID、名称、令牌摘要与提示、创建时间、开关、授权）。
+1. 全局配置 `mcpService` 保存开关、可选的 `lanIp` 和客户端清单（ID、名称、令牌摘要与提示、创建时间、开关、授权）。
+   `lanIp` 接受本机网卡的 RFC 1918 IPv4 或 IPv6 唯一本地地址，留空时只使用回环端点。局域网端点使用 HTTP，
+   复用已有 Bearer 令牌和逐客户端授权，适用于可信的局域网。
    边界常量 `MAX_MCP_SERVICE_CLIENTS`、`MAX_MCP_CLIENT_NAME_CHARS`、`MAX_MCP_CLIENT_PROJECTS`、
    `MAX_MCP_CLIENT_MEDIA_TARGETS` 只在该文件定义，界面经快照 `limits` 读取。
-2. 设置 RPC：`service_mcp_service_snapshot`、`service_set_mcp_service_enabled`、`service_create_mcp_client`、
+2. 设置 RPC 包含 `service_mcp_service_snapshot`、`service_set_mcp_service_enabled`、`service_set_mcp_service_lan_ip`、`service_create_mcp_client`、
    `service_update_mcp_client`、`service_rotate_mcp_client_token`、`service_delete_mcp_client`。新建请求不得携带
    `clientId`；更新不改变令牌。保存后服务丢弃已删除客户端的用量与媒体任务。
 3. 最近使用时间与调用次数只在内存中统计，不写回配置；服务启动后显示“未使用”。
+4. 保存局域网 IP 使用 `service_set_mcp_service_lan_ip` 的 `lanIp` 参数，`null` 清除地址。服务启用时先绑定候选套接字，
+   再持久化设置和切换监听器，失败时保留原有配置。关闭 MCP 或清除地址会停用附加监听器。Core 就绪时恢复已保存的
+   地址，绑定失败在快照的 `lanBindError` 中展示。`endpointUrl` 给出回环地址，`lanEndpointUrl` 给出已绑定的局域网地址。
+   WebUI 复制连接配置时可选用其中一个活动地址。

@@ -12,6 +12,18 @@ pub struct McpServiceSnapshot {
     /// 运行中服务的精确端点地址，监听器绑定前为空。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint_url: Option<String>,
+    /// Saved private IP for the additional listener, even while MCP is disabled.
+    /// 为附加监听器保存的私有 IP，MCP 停用期间也会返回。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_ip: Option<std::net::IpAddr>,
+    /// Exact LAN MCP URL when the additional listener is bound and active.
+    /// 附加监听器已绑定且活动时的精确局域网 MCP 地址。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_endpoint_url: Option<String>,
+    /// Failure to restore the saved LAN endpoint at Core startup, if any.
+    /// 若 Core 启动时恢复已保存的局域网端点失败，记录具体错误。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_bind_error: Option<String>,
     /// Registered clients in creation order.
     /// 按创建顺序排列的已登记客户端。
     pub clients: Vec<McpServiceClientSummary>,

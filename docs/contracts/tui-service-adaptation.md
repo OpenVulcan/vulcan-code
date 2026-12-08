@@ -305,6 +305,7 @@ Rust 名称列同时标明内部确认构建器，避免将预检确认辅助函
 | `subagent_models::save_session_subagent_models` | saveSessionSubagentModels | `service_save_session_subagent_models` |
 | `mcp_service::load_mcp_service` | loadMcpService | `service_mcp_service_snapshot` |
 | `mcp_service::set_mcp_service_enabled` | setMcpServiceEnabled | `service_set_mcp_service_enabled` |
+| `mcp_service::set_mcp_service_lan_ip` | setMcpServiceLanIp | `service_set_mcp_service_lan_ip` |
 | `mcp_service::update_mcp_client` | updateMcpClient | `service_update_mcp_client` |
 | `mcp_service::delete_mcp_client` | deleteMcpClient | `service_delete_mcp_client` |
 | `feedback::prepare_feedback` | prepareFeedback | `service_prepare_feedback` |

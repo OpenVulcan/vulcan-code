@@ -8,6 +8,75 @@ use vulcan_provider_config::provider_config::{
 // READER_TOKEN 用于登录只读且限于 `project-a` 的客户端。
 const READER_TOKEN: &str = "vmcp_kernel_reader";
 
+/// Verifies that saving a dormant LAN address is durable and a failed activation preserves it.
+/// 验证停用时可持久保存局域网地址，激活失败会保留已保存的配置。
+/// Takes no parameters and returns unit after checking the isolated file and live snapshots.
+/// 无参数，核对隔离文件和实时快照后返回单元值。
+#[tokio::test]
+async fn mcp_lan_settings_are_durable_and_reject_failed_activation() {
+    use super::provider_configuration_persistence_scope::PROVIDER_CONFIGURATION_PATH;
+    use crate::mcp_service::{
+        service_mcp_service_snapshot, service_set_mcp_service_enabled,
+        service_set_mcp_service_lan_ip,
+    };
+
+    // Use a private configuration destination and a synthetic state without an HTTP listener.
+    // 使用隔离配置目标以及没有 HTTP 监听器的合成状态。
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("provider.json");
+    let state = mcp_test_state();
+    PROVIDER_CONFIGURATION_PATH
+        .scope(path.clone(), async {
+            service_set_mcp_service_enabled(state.clone(), false)
+                .await
+                .unwrap();
+            // Save a private address while the service is off, so no socket opens.
+            // 服务关闭时保存私网地址，此时不打开套接字。
+            let ip = "192.168.20.3".parse().unwrap();
+            let saved = service_set_mcp_service_lan_ip(state.clone(), Some(ip))
+                .await
+                .unwrap();
+            assert_eq!(saved.lan_ip, Some(ip));
+            assert!(saved.lan_endpoint_url.is_none());
+            // Retain the durable bytes to prove failed changes do not overwrite the settings file.
+            // 保存持久化字节以证明失败的变更不会覆盖设置文件。
+            let initial = std::fs::read(&path).unwrap();
+            assert_eq!(
+                serde_json::from_slice::<Value>(&initial).unwrap()["mcpService"]["lanIp"],
+                ip.to_string()
+            );
+            assert!(
+                service_set_mcp_service_lan_ip(state.clone(), Some("0.0.0.0".parse().unwrap()))
+                    .await
+                    .is_err()
+            );
+            assert!(
+                service_set_mcp_service_enabled(state.clone(), true)
+                    .await
+                    .is_err()
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), initial);
+            // Read the observed state after both rejected writes.
+            // 在两次写入被拒绝后读取观察到的状态。
+            let retained = service_mcp_service_snapshot(state.clone()).await.unwrap();
+            assert!(!retained.enabled);
+            assert_eq!(retained.lan_ip, Some(ip));
+            // Clearing the address permits the existing local-only configuration to be enabled.
+            // 清除地址后可以启用现有的仅本机配置。
+            let cleared = service_set_mcp_service_lan_ip(state.clone(), None)
+                .await
+                .unwrap();
+            assert!(cleared.lan_ip.is_none());
+            assert!(
+                service_set_mcp_service_enabled(state, true)
+                    .await
+                    .unwrap()
+                    .enabled
+            );
+        })
+        .await;
+}
+
 /// Exercises per-library read and write grants through the MCP endpoint and SQLite store.
 /// 通过 MCP 端点与 SQLite 仓库检验逐库读写授权。
 #[tokio::test(flavor = "current_thread")]
@@ -181,6 +250,7 @@ fn mcp_test_state() -> SharedServiceBridgeState {
     let mut runtime = test_agent_runtime_bridge();
     runtime.provider_configuration.mcp_service = PersistedMcpServiceConfiguration {
         enabled: true,
+        lan_ip: None,
         clients: vec![McpServiceClient {
             id: String::from("reader"),
             name: String::from("Reader"),

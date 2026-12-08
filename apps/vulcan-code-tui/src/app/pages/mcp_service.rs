@@ -478,6 +478,30 @@ pub(super) fn rows(app: &App) -> Vec<Row> {
             Tone::Warn,
         ),
     });
+    rows.push(
+        text(
+            tr!("mcpService.endpoint.lanIp"),
+            s(snapshot, "/lanIp"),
+            Edit::Call(Setter::Build {
+                ctx: Value::Null,
+                build: |_, value| {
+                    // An empty edit explicitly clears the optional address.
+                    // 空白编辑会显式清除可选地址。
+                    let address = value.as_str().trim();
+                    Some(api_mcp::set_mcp_service_lan_ip(
+                        (!address.is_empty()).then_some(address),
+                    ))
+                },
+            }),
+        )
+        .detail(tr!("mcpService.endpoint.lanDetail")),
+    );
+    if let Some(url) = v(snapshot, "/lanEndpointUrl").as_str() {
+        rows.push(info(tr!("mcpService.endpoint.lanUrl"), url, Tone::Accent));
+    }
+    if let Some(error) = v(snapshot, "/lanBindError").as_str() {
+        rows.push(info(tr!("mcpService.endpoint.lanFailed"), error, Tone::Bad));
+    }
     rows.push(note(tr!("mcpService.guide.approvalsDetail"), Tone::Muted));
     rows.push(note(tr!("mcpService.guide.viewDetail"), Tone::Muted));
 

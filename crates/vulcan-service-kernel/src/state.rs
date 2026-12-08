@@ -986,6 +986,9 @@ pub struct ServiceBridgeState {
     /// MCP server shared by the `/mcp` route and the settings RPCs once the HTTP bridge runs.
     /// HTTP 桥运行后由 `/mcp` 路由与设置 RPC 共享的 MCP 服务器。
     pub(crate) mcp_server: Option<Arc<vulcan_mcp_service::McpServer>>,
+    /// Owner of the optional MCP-only listener on a private interface.
+    /// 私有网卡上可选 MCP 专用监听器的所有者。
+    pub(crate) mcp_lan_endpoint: Option<crate::mcp_service::lan::McpLanEndpoint>,
 }
 
 impl Drop for ServiceBridgeState {

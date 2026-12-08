@@ -371,6 +371,37 @@ pub(crate) async fn run_webui_service_http_bridge(
     let browser_download_state = state.clone();
     let static_root = webui_static_root(manifest_static_root);
     let mcp_server = crate::mcp_service::install_mcp_server(event_emitter.clone(), &state)?;
+    // Both MCP listeners dispatch through the same server and per-client bearer authorization.
+    // 两种 MCP 监听器均通过同一个服务器分发并逐客户端校验 Bearer 授权。
+    let mcp_endpoint: vulcan_service_host::WebuiMcpEndpoint =
+        Arc::new(move |authorization, body| {
+            // Keep transport projection identical for immediate and streamed replies.
+            // 即时应答和流式应答共用相同的传输投影。
+            let project = |response: vulcan_mcp_service::McpHttpResponse| {
+                vulcan_service_api::ServiceMediaResponse {
+                    status: response.status,
+                    headers: response.headers,
+                    body: response.body,
+                }
+            };
+            match mcp_server.dispatch_post(authorization, body) {
+                vulcan_mcp_service::McpHttpDispatch::Ready(response) => {
+                    vulcan_service_host::WebuiMcpDispatch::Ready(project(response))
+                }
+                vulcan_mcp_service::McpHttpDispatch::ToolCall(call) => {
+                    vulcan_service_host::WebuiMcpDispatch::ToolCall(Box::pin(async move {
+                        project(call.await)
+                    }))
+                }
+            }
+        });
+    state
+        .lock()
+        .map_err(|error| error.to_string())?
+        .mcp_lan_endpoint = Some(crate::mcp_service::lan::McpLanEndpoint::new(
+        port,
+        Arc::clone(&mcp_endpoint),
+    ));
     let service_config = WebuiServiceHttpConfig {
         discovery: shared_discovery,
         service_token,
@@ -418,29 +449,7 @@ pub(crate) async fn run_webui_service_http_bridge(
                 })
             })
         })),
-        // The MCP endpoint authenticates its own per-client bearer tokens inside the server.
-        // MCP 端点在服务器内部校验其逐客户端 Bearer 令牌。
-        mcp_endpoint: Some(Arc::new(move |authorization, body| {
-            // Keep transport projection identical for immediate and streamed replies.
-            // 即时应答和流式应答共用相同的传输投影。
-            let project = |response: vulcan_mcp_service::McpHttpResponse| {
-                vulcan_service_api::ServiceMediaResponse {
-                    status: response.status,
-                    headers: response.headers,
-                    body: response.body,
-                }
-            };
-            match mcp_server.dispatch_post(authorization, body) {
-                vulcan_mcp_service::McpHttpDispatch::Ready(response) => {
-                    vulcan_service_host::WebuiMcpDispatch::Ready(project(response))
-                }
-                vulcan_mcp_service::McpHttpDispatch::ToolCall(call) => {
-                    vulcan_service_host::WebuiMcpDispatch::ToolCall(Box::pin(async move {
-                        project(call.await)
-                    }))
-                }
-            }
-        })),
+        mcp_endpoint: Some(mcp_endpoint),
         client_disconnected,
         status_provider: Some(Arc::new(move || {
             service_status_snapshot_from_state(&status_state)

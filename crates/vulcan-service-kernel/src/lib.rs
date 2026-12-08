@@ -524,6 +524,7 @@ pub fn create_service_bridge_state(
         project_admission_reservations: BTreeMap::new(),
         browser_manager: crate::browser::BrowserManager::new(),
         mcp_server: None,
+        mcp_lan_endpoint: None,
     }))
 }
 

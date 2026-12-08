@@ -2126,6 +2126,17 @@ fn run_service_bootstrap(
         })?;
         guard.host_database_providers = Some(pending_host_database_providers.commit());
         guard.startup = startup.clone();
+        // Restore the saved private listener only after Core's runtime and local HTTP bridge are ready.
+        // 仅在 Core 运行时和本机 HTTP 桥就绪后恢复已保存的私网监听器。
+        let mcp_lan_ip = guard
+            .agent_runtime
+            .as_ref()
+            .and_then(|runtime| runtime.provider_configuration.mcp_service.active_lan_ip());
+        if let Some(ip) = mcp_lan_ip
+            && let Some(endpoint) = guard.mcp_lan_endpoint.as_mut()
+        {
+            endpoint.restore(ip);
+        }
         // Only this actual final readiness commit disarms cleanup of all original native startup work.
         // 仅此实际最终就绪提交解除全部原原生启动工作的清理。
         pending_mcp_bootstrap.commit();

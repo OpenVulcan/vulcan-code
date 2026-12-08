@@ -34,6 +34,19 @@ pub fn set_mcp_service_enabled(enabled: bool) -> ServiceCall {
     )
 }
 
+/// Builds the LAN settings request for `lan_ip`, clearing the additional listener when absent.
+/// 构建 `lan_ip` 的局域网设置请求，省略地址时清除附加监听器。
+/// Returns a service call that refreshes the MCP settings slot on completion.
+/// 返回完成后刷新 MCP 设置槽位的服务调用。
+pub fn set_mcp_service_lan_ip(lan_ip: Option<&str>) -> ServiceCall {
+    ServiceCall::mutate(
+        "set_mcp_service_lan_ip",
+        "service_set_mcp_service_lan_ip",
+        json!({ "lanIp": lan_ip }),
+        &[Slot::McpService],
+    )
+}
+
 /// Builds the request for `service_update_mcp_client`; the token is unchanged.
 /// 构建 `service_update_mcp_client` 的请求；令牌保持不变。
 /// `request` is the complete `{ clientId, name, enabled, sessions, mediaTargets }` document.

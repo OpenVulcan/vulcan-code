@@ -195,6 +195,7 @@ pub(super) const RPC_METHODS: &[&str] = &[
     "service_mcp_call_logs",
     "service_mcp_call_detail",
     "service_set_mcp_service_enabled",
+    "service_set_mcp_service_lan_ip",
     "service_create_mcp_client",
     "service_update_mcp_client",
     "service_rotate_mcp_client_token",
@@ -1234,6 +1235,13 @@ pub(super) async fn dispatch(
             crate::mcp_service::service_set_mcp_service_enabled(
                 state,
                 rpc_required_param(params, "enabled")?,
+            )
+            .await,
+        ),
+        "service_set_mcp_service_lan_ip" => rpc_json_result(
+            crate::mcp_service::service_set_mcp_service_lan_ip(
+                state,
+                rpc_required_param(params, "lanIp")?,
             )
             .await,
         ),

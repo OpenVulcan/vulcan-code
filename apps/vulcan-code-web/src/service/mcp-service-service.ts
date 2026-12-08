@@ -25,6 +25,12 @@ export async function setMcpServiceEnabled(enabled: boolean): Promise<McpService
   return serviceClient.request<McpServiceSnapshot>("service_set_mcp_service_enabled", { enabled });
 }
 
+/** Sets the private `lanIp`, or clears it with null, and returns the committed settings snapshot.
+ * 设置私有 `lanIp`，或以 null 清除，并返回已提交的设置快照。 */
+export async function setMcpServiceLanIp(lanIp: string | null): Promise<McpServiceSnapshot> {
+  return serviceClient.request<McpServiceSnapshot>("service_set_mcp_service_lan_ip", { lanIp });
+}
+
 // createMcpClient adds one client and returns its token, which is shown only this once.
 // createMcpClient 新增一个客户端并返回其令牌，令牌只展示这一次。
 export async function createMcpClient(request: McpServiceClientSaveRequest): Promise<McpServiceIssuedToken> {

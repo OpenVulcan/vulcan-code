@@ -1149,6 +1149,12 @@ impl FakeService {
                 self.loads["service_mcp_service_snapshot"]["enabled"] =
                     required(params, "/enabled")?.clone();
             }
+            "service_set_mcp_service_lan_ip" => {
+                // Retain the demo setting without advertising a socket the mock has not bound.
+                // 保留演示设置，不发布模拟后端未绑定的套接字。
+                self.loads["service_mcp_service_snapshot"]["lanIp"] =
+                    required(params, "/lanIp")?.clone();
+            }
             "service_update_mcp_client" => {
                 // The demo replaces the client's grants and keeps its token and usage.
                 // 演示替换客户端的授权，保留其令牌与使用情况。

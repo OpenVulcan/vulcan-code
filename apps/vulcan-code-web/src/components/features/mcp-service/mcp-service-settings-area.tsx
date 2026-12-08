@@ -10,6 +10,7 @@ import {
   loadMcpService,
   rotateMcpClientToken,
   setMcpServiceEnabled,
+  setMcpServiceLanIp,
 } from "@/service/mcp-service-service";
 import type { McpServiceClientSummary, McpServiceIssuedToken, McpServiceSnapshot, ProjectSummary } from "@/types";
 import {
@@ -24,6 +25,7 @@ import {
 } from "@/ui-kit/primitives/alert-dialog";
 import { Badge } from "@/ui-kit/primitives/badge";
 import { Button } from "@/ui-kit/primitives/button";
+import { Input } from "@/ui-kit/primitives/input";
 import { StreamPlaceholder } from "@/ui-kit/primitives/stream-placeholder";
 import { Switch } from "@/ui-kit/primitives/switch";
 import { toast } from "@/ui-kit/primitives/toast";
@@ -47,7 +49,12 @@ export function McpServiceSettingsArea(props: { projects: ProjectSummary[] }) {
   const { t, locale } = useI18n();
   const [snapshot, setSnapshot] = React.useState<McpServiceSnapshot | null>(null);
   const [loadError, setLoadError] = React.useState<string | null>(null);
-  const [toggling, setToggling] = React.useState(false);
+  // Serialize the two endpoint controls while either setting is being saved.
+  // 任一端点设置保存时，两个端点控件都暂时锁定。
+  const [endpointBusy, setEndpointBusy] = React.useState(false);
+  // A null draft displays the saved IP; an explicit empty draft clears it on save.
+  // null 草稿显示已保存的 IP，显式空字符串在保存时清除 IP。
+  const [lanIpDraft, setLanIpDraft] = React.useState<string | null>(null);
   const [editing, setEditing] = React.useState<McpServiceClientSummary | "new" | null>(null);
   const [confirming, setConfirming] = React.useState<PendingConfirmation | null>(null);
   const [confirmBusy, setConfirmBusy] = React.useState(false);
@@ -65,13 +72,26 @@ export function McpServiceSettingsArea(props: { projects: ProjectSummary[] }) {
   }, []);
   React.useEffect(() => { void load(); }, [load]);
   const toggle = async (enabled: boolean) => {
-    setToggling(true);
+    setEndpointBusy(true);
     try {
       setSnapshot(await setMcpServiceEnabled(enabled));
     } catch (error) {
       toast.error(t("mcpService.toggleFailed"), { description: errorMessage(error) });
     } finally {
-      setToggling(false);
+      setEndpointBusy(false);
+    }
+  };
+  /** Saves the entered `address`, treating an empty field as local-only, and resolves after refreshing the snapshot.
+   * 保存输入的 `address`，空字段表示仅限本机，在快照更新后完成。 */
+  const saveLanIp = async (address: string) => {
+    setEndpointBusy(true);
+    try {
+      setSnapshot(await setMcpServiceLanIp(address.trim() || null));
+      setLanIpDraft(null);
+    } catch (error) {
+      toast.error(t("mcpService.endpoint.lanFailed"), { description: errorMessage(error) });
+    } finally {
+      setEndpointBusy(false);
     }
   };
   const showIssued = (result: McpServiceIssuedToken, clientName: string) => {
@@ -116,6 +136,9 @@ export function McpServiceSettingsArea(props: { projects: ProjectSummary[] }) {
   if (!snapshot) {
     return <PageBody><StreamPlaceholder count={3} label={t("mcpService.loading")} shape="rows" /></PageBody>;
   }
+  // Keep an unsaved edit separate from the running endpoint shown below it.
+  // 将未保存的编辑与下方显示的已生效端点分开。
+  const lanIp = lanIpDraft ?? snapshot.lanIp ?? "";
   const atLimit = snapshot.clients.length >= snapshot.limits.maxClients;
   return (
     <PageBody data-mcp-service-area="">
@@ -127,8 +150,31 @@ export function McpServiceSettingsArea(props: { projects: ProjectSummary[] }) {
       >
         <PageRow description={t("mcpService.endpoint.enableDetail")} label={t("mcpService.endpoint.enable")}>
           <Switch aria-label={t("mcpService.endpoint.enable")} checked={snapshot.enabled} data-mcp-enabled=""
-            disabled={toggling} onCheckedChange={(checked) => void toggle(checked)} />
+            disabled={endpointBusy} onCheckedChange={(checked) => void toggle(checked)} />
         </PageRow>
+        <PageRow description={t("mcpService.endpoint.lanDetail")} label={t("mcpService.endpoint.lanIp")}>
+          <form className="vk-mcp-endpoint" onSubmit={(event) => { event.preventDefault(); void saveLanIp(lanIp); }}>
+            <Input aria-label={t("mcpService.endpoint.lanIp")} autoComplete="off" data-mcp-lan-ip=""
+              disabled={endpointBusy} onChange={(event) => setLanIpDraft(event.currentTarget.value)} spellCheck={false} value={lanIp} />
+            <Button data-mcp-lan-save="" disabled={endpointBusy || (lanIp.trim() === (snapshot.lanIp ?? "") && !snapshot.lanBindError)}
+              size="sm" type="submit" variant="outline">{t("mcpService.save")}</Button>
+          </form>
+        </PageRow>
+        {snapshot.lanEndpointUrl ? (
+          <PageRow label={t("mcpService.endpoint.lanUrl")}>
+            <span className="vk-mcp-endpoint">
+              <code data-mcp-lan-endpoint="">{snapshot.lanEndpointUrl}</code>
+              <Button aria-label={t("mcpService.copy")} onClick={() => void copyEndpoint(snapshot.lanEndpointUrl!)} size="sm" type="button" variant="ghost">
+                <Copy size={14} />
+              </Button>
+            </span>
+          </PageRow>
+        ) : null}
+        {snapshot.lanBindError ? (
+          <PageNotice details={snapshot.lanBindError} detailsLabel={t("settings.errors.showErrorDetails")} tone="error">
+            {t("mcpService.endpoint.lanFailed")}
+          </PageNotice>
+        ) : null}
         <PageRow description={snapshot.endpointUrl ? t("mcpService.endpoint.urlDetail") : t("mcpService.endpoint.unavailable")} label={t("mcpService.endpoint.url")}>
           {snapshot.endpointUrl ? (
             <span className="vk-mcp-endpoint">
@@ -208,7 +254,8 @@ export function McpServiceSettingsArea(props: { projects: ProjectSummary[] }) {
         />
       ) : null}
       {issued ? (
-        <McpTokenDialog clientName={issued.clientName} endpointUrl={snapshot.endpointUrl} onClose={() => setIssued(null)} token={issued.token} />
+        <McpTokenDialog clientName={issued.clientName} endpointUrl={snapshot.endpointUrl} lanEndpointUrl={snapshot.lanEndpointUrl}
+          onClose={() => setIssued(null)} token={issued.token} />
       ) : null}
       <AlertDialog open={confirming !== null} onOpenChange={(open) => { if (!open && !confirmBusy) setConfirming(null); }}>
         <AlertDialogContent>

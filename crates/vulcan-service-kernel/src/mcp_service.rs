@@ -10,11 +10,13 @@
 mod backend;
 mod call_log;
 mod contexts;
+pub(crate) mod lan;
 mod managed;
 mod transcript;
 mod workspace_tools;
 
 use std::collections::BTreeSet;
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use vulcan_mcp_service::{McpServer, issue_client_token};
@@ -23,16 +25,19 @@ use vulcan_provider_config::provider_config::{
     MAX_MCP_CLIENT_MEDIA_TARGETS, MAX_MCP_CLIENT_NAME_CHARS, MAX_MCP_CLIENT_PROJECTS,
     MAX_MCP_SERVICE_CLIENTS, McpMediaTargetGrant, McpProjectScope, McpServiceClient,
     McpSessionGrant, PersistedMcpServiceConfiguration, normalize_mcp_service_configuration,
+    validate_mcp_service_lan_ip,
 };
 use vulcan_service_api::{
     McpMediaTargetCandidate, McpMediaTargetEntry, McpProjectScopeEntry,
     McpServiceClientSaveRequest, McpServiceClientSummary, McpServiceIssuedToken, McpServiceLimits,
     McpServiceSnapshot, McpSessionGrantEntry, ServiceEventEmitter,
 };
+use vulcan_service_host::MCP_SERVICE_HTTP_PATH;
 
 use crate::SharedServiceBridgeState;
 use crate::service_state_access::{
-    mutate_provider_configuration, provider_configuration_from_state,
+    begin_provider_configuration_transaction, mutate_provider_configuration,
+    provider_configuration_from_state,
 };
 
 pub(crate) use backend::KernelMcpBackend;
@@ -102,15 +107,11 @@ pub(crate) async fn service_set_mcp_service_enabled(
     state: SharedServiceBridgeState,
     enabled: bool,
 ) -> Result<McpServiceSnapshot, String> {
-    let saved = mutate_provider_configuration(
-        &state,
-        "Failed to save the MCP service setting",
-        |configuration| {
-            configuration.mcp_service.enabled = enabled;
-            Ok(())
-        },
-        |_, configuration| configuration.mcp_service.clone(),
-    )
+    // The master switch also controls whether the saved LAN address listens.
+    // 总开关同时控制已保存的局域网地址是否监听。
+    let saved = save_endpoint_configuration(&state, |configuration| {
+        configuration.enabled = enabled;
+    })
     .await?;
     if !enabled && let Some(server) = installed_mcp_server(&state)? {
         for client in &saved.clients {
@@ -118,6 +119,90 @@ pub(crate) async fn service_set_mcp_service_enabled(
         }
     }
     snapshot(&state, &saved).await
+}
+
+/// Saves `lan_ip` for this service `state`; `None` removes the additional listener.
+/// 为本服务 `state` 保存 `lan_ip`，`None` 表示移除附加监听器。
+/// Returns settings with the active endpoint after persistence and binding succeed.
+/// 持久化及绑定成功后返回包含活动端点的设置。
+pub(crate) async fn service_set_mcp_service_lan_ip(
+    state: SharedServiceBridgeState,
+    lan_ip: Option<IpAddr>,
+) -> Result<McpServiceSnapshot, String> {
+    if let Some(ip) = lan_ip {
+        validate_mcp_service_lan_ip(ip)?;
+    }
+    // Prepare an active address before saving so a failed edit cannot displace a working listener.
+    // 保存前准备活动地址，确保编辑失败不会取代可用监听器。
+    let saved = save_endpoint_configuration(&state, |configuration| {
+        configuration.lan_ip = lan_ip;
+    })
+    .await?;
+    snapshot(&state, &saved).await
+}
+
+/// Applies `change` to the MCP endpoint settings in the latest configuration held by `state`.
+/// 将 `change` 应用到 `state` 持有的最新 MCP 端点配置。
+/// Returns the saved settings after activating the prepared listener, or a pre-commit error.
+/// 激活已准备的监听器后返回保存的设置，提交前失败则返回错误。
+async fn save_endpoint_configuration(
+    state: &SharedServiceBridgeState,
+    change: impl FnOnce(&mut PersistedMcpServiceConfiguration),
+) -> Result<PersistedMcpServiceConfiguration, String> {
+    // Share the same serialization and persistence as client and Provider settings writes.
+    // 与客户端及 Provider 设置写入共用序列化和持久化事务。
+    let transaction = begin_provider_configuration_transaction().await;
+    // Keep configuration, listener preparation, and publication ordered under the service lock.
+    // 在服务锁内保持配置、监听器准备及发布顺序一致。
+    let mut guard = state.lock().map_err(|error| error.to_string())?;
+    if guard.service_lifecycle_state.shutdown_drain_active
+        || guard.service_lifecycle_state.http_bridge_failed
+    {
+        return Err(String::from(
+            "The MCP endpoint cannot be changed while Core is shutting down or its HTTP bridge is unavailable.",
+        ));
+    }
+    // Borrow the runtime configuration and the listener owner as independent service fields.
+    // 分别借用独立的运行时配置字段和监听器所有者字段。
+    let crate::ServiceBridgeState {
+        agent_runtime,
+        mcp_lan_endpoint,
+        ..
+    } = &mut *guard;
+    // The installed runtime is the authority for this global settings transaction.
+    // 已安装运行时是此次全局设置事务的权威。
+    let runtime = agent_runtime
+        .as_mut()
+        .ok_or("The agent runtime is not ready.")?;
+    // The complete draft preserves concurrently configured clients and other settings.
+    // 完整草稿保留并行配置的客户端和其他设置。
+    let mut configuration = runtime.provider_configuration.clone();
+    change(&mut configuration.mcp_service);
+    // A disabled service may retain an IP without binding it.
+    // 停用的服务可以保留 IP 而不绑定。
+    let desired_ip = configuration.mcp_service.active_lan_ip();
+    // A prepared socket is dropped if persistence fails, before any listener changes.
+    // 持久化失败时释放已准备的套接字，现有监听器不发生变化。
+    let prepared = match mcp_lan_endpoint.as_mut() {
+        Some(endpoint) => {
+            // Reserve the address with the actual Core HTTP port while the old listener is still serving.
+            // 在旧监听器仍提供服务时，用 Core 的实际 HTTP 端口预留地址。
+            let binding = endpoint.prepare(desired_ip)?;
+            Some((endpoint, binding))
+        }
+        None if desired_ip.is_some() => {
+            return Err(String::from("The MCP LAN listener is not available."));
+        }
+        None => None,
+    };
+    if configuration.mcp_service != runtime.provider_configuration.mcp_service {
+        transaction.persist(&configuration, "Failed to save the MCP endpoint settings")?;
+        runtime.provider_configuration = configuration;
+    }
+    if let Some((endpoint, binding)) = prepared {
+        endpoint.apply(binding);
+    }
+    Ok(runtime.provider_configuration.mcp_service.clone())
 }
 
 /// Creates one client and returns its token, which is shown only this once.
@@ -423,7 +508,7 @@ async fn snapshot(
     state: &SharedServiceBridgeState,
     configuration: &PersistedMcpServiceConfiguration,
 ) -> Result<McpServiceSnapshot, String> {
-    let (server, endpoint_url) = {
+    let (server, endpoint_url, (lan_endpoint_url, lan_bind_error)) = {
         let guard = state
             .lock()
             .map_err(|error| format!("failed to lock service state: {error}"))?;
@@ -437,8 +522,15 @@ async fn snapshot(
                     .map(|snapshot| snapshot.base_url.clone())
             })
             .filter(|base_url| !base_url.is_empty())
-            .map(|base_url| format!("{}/mcp", base_url.trim_end_matches('/')));
-        (guard.mcp_server.clone(), endpoint_url)
+            .map(|base_url| format!("{}{MCP_SERVICE_HTTP_PATH}", base_url.trim_end_matches('/')));
+        // Report only a listener for the address this configuration requests.
+        // 只报告与此配置所请求地址对应的监听器。
+        let lan_status = configuration
+            .active_lan_ip()
+            .zip(guard.mcp_lan_endpoint.as_ref())
+            .map(|(ip, endpoint)| endpoint.status(ip))
+            .unwrap_or_default();
+        (guard.mcp_server.clone(), endpoint_url, lan_status)
     };
     // Candidates are best effort: a runtime that is still starting shows an empty list.
     // 候选为尽力而为：仍在启动的运行时显示空列表。
@@ -478,6 +570,9 @@ async fn snapshot(
     Ok(McpServiceSnapshot {
         enabled: configuration.enabled,
         endpoint_url,
+        lan_ip: configuration.lan_ip,
+        lan_endpoint_url,
+        lan_bind_error,
         clients,
         media_candidates,
         tool_candidates: vulcan_mcp_service::mcp_tool_names()

@@ -79,6 +79,15 @@ export interface McpServiceSnapshot {
   // Absent while the local HTTP service is not listening yet.
   // 本地 HTTP 服务尚未监听时缺失。
   endpointUrl?: string;
+  // Configured private IP, including while the service is off.
+  // 已配置的私有 IP，服务关闭期间也会保留。
+  lanIp?: string;
+  // Published only when the LAN listener is bound and active.
+  // 局域网监听器绑定且活动时才会发布。
+  lanEndpointUrl?: string;
+  // Bind diagnostic carried by the settings snapshot after startup.
+  // 启动后设置快照携带的绑定诊断。
+  lanBindError?: string;
   clients: McpServiceClientSummary[];
   mediaCandidates: McpMediaTargetCandidate[];
   // Grantable names and selectable knowledge library labels.

@@ -34,7 +34,10 @@ use axum::{
     routing::{get, post},
 };
 use futures_util::{SinkExt, StreamExt};
-use tokio::{net::TcpListener, sync::broadcast};
+use tokio::{
+    net::TcpListener,
+    sync::{broadcast, watch},
+};
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use uuid::Uuid;
 use vulcan_service_api::{
@@ -84,6 +87,22 @@ pub type WebuiBrowserDownloadResolver =
 /// 根据 `Authorization` 标头值与原始 JSON 请求体应答一次 MCP POST。
 pub type WebuiMcpEndpoint =
     Arc<dyn Fn(Option<&str>, &[u8]) -> WebuiMcpDispatch + Send + Sync + 'static>;
+
+/// HTTP path used by both local and LAN MCP clients.
+/// 本机与局域网 MCP 客户端共用的 HTTP 路径。
+pub const MCP_SERVICE_HTTP_PATH: &str = "/mcp";
+
+/// State available to MCP transport handlers on either listener.
+/// 两种监听器的 MCP 传输处理器可访问的状态。
+#[derive(Clone)]
+struct McpHttpState {
+    /// Shared dispatcher that authenticates the client's bearer token and applies its grants.
+    /// 校验客户端 Bearer 令牌并执行授权的共享分发器。
+    endpoint: Option<WebuiMcpEndpoint>,
+    /// Closed when an optional LAN listener stops accepting requests.
+    /// 可选局域网监听器停止接收请求时关闭。
+    retirement: Option<watch::Receiver<()>>,
+}
 
 /// An immediate MCP response or an authorized tool call whose response may stream.
 /// 可立即发送的 MCP 应答，或可以流式发送应答的已授权工具调用。
@@ -378,7 +397,6 @@ struct WebuiServiceHttpState {
     browser_download_resolver: Option<WebuiBrowserDownloadResolver>,
     /// Kernel-owned MCP endpoint.
     /// 内核拥有的 MCP 端点。
-    mcp_endpoint: Option<WebuiMcpEndpoint>,
     /// Latest event-socket generation for each browser lifetime.
     /// 每个浏览器生命周期的最新事件套接字代次。
     client_connections: Arc<Mutex<HashMap<Uuid, Uuid>>>,
@@ -416,6 +434,12 @@ pub async fn serve_webui_service_http_listener(
 /// An Axum router ready to be served on a loopback listener.
 /// 返回可在回环监听器上提供服务的 Axum 路由。
 pub fn build_webui_service_router(config: WebuiServiceHttpConfig) -> Router {
+    // Keep the browser's state separate from the MCP dispatcher used by the LAN listener.
+    // 将浏览器状态与局域网监听器使用的 MCP 分发器隔离。
+    let mcp = mcp_http_router(McpHttpState {
+        endpoint: config.mcp_endpoint,
+        retirement: None,
+    });
     let service_state = WebuiServiceHttpState {
         discovery: config.discovery,
         service_token: config.service_token,
@@ -427,7 +451,6 @@ pub fn build_webui_service_router(config: WebuiServiceHttpConfig) -> Router {
         status_provider: config.status_provider,
         browser_stream: config.browser_stream,
         browser_download_resolver: config.browser_download_resolver,
-        mcp_endpoint: config.mcp_endpoint,
         client_connections: Arc::new(Mutex::new(HashMap::new())),
     };
     let cors = CorsLayer::new()
@@ -457,13 +480,6 @@ pub fn build_webui_service_router(config: WebuiServiceHttpConfig) -> Router {
             post(webui_service_rpc_http_handler)
                 .layer(DefaultBodyLimit::max(WEBUI_SERVICE_RPC_BODY_LIMIT_BYTES)),
         )
-        .route(
-            "/mcp",
-            post(webui_service_mcp_http_handler)
-                .get(webui_service_mcp_method_not_allowed)
-                .delete(webui_service_mcp_method_not_allowed)
-                .layer(DefaultBodyLimit::max(WEBUI_SERVICE_MCP_BODY_LIMIT_BYTES)),
-        )
         .route("/events", get(webui_service_events_ws_handler))
         .route(
             "/v1/browser/stream-ticket",
@@ -489,11 +505,98 @@ pub fn build_webui_service_router(config: WebuiServiceHttpConfig) -> Router {
         .route("/", get(webui_service_index_http_handler))
         .route("/index.html", get(webui_service_index_http_handler))
         .fallback(get(webui_service_static_http_handler))
+        .with_state(service_state)
+        .merge(mcp)
         .layer(cors)
         .layer(axum::middleware::from_fn(
             webui_service_loopback_host_middleware,
         ))
-        .with_state(service_state)
+}
+
+/// Serves only MCP on the supplied bound `listener` and shuts down when `retirement` closes.
+/// 仅在传入的已绑定 `listener` 上提供 MCP，`retirement` 关闭后停止监听。
+/// `endpoint` supplies the authenticated MCP dispatcher. Returns the transport result.
+/// `endpoint` 提供经鉴权的 MCP 分发器，返回传输层运行结果。
+pub async fn serve_mcp_lan_http_listener(
+    listener: TcpListener,
+    endpoint: WebuiMcpEndpoint,
+    mut retirement: watch::Receiver<()>,
+) -> Result<(), std::io::Error> {
+    // The actual socket address is the sole authority for the LAN listener's HTTP Host.
+    // 实际套接字地址是局域网监听器 HTTP Host 的唯一权威。
+    let address = listener.local_addr()?;
+    axum::serve(
+        listener,
+        mcp_lan_http_router(address, endpoint, retirement.clone()),
+    )
+    .with_graceful_shutdown(async move {
+        let _ = retirement.changed().await;
+    })
+    .await
+}
+
+/// Builds the LAN router for `address`, `endpoint`, and the listener's `retirement` signal.
+/// 按 `address`、`endpoint` 和监听器的 `retirement` 信号构建局域网路由。
+/// Returns an MCP-only router that accepts the bound IP and port as its HTTP authority.
+/// 返回只提供 MCP 的路由，HTTP authority 必须匹配已绑定的 IP 和端口。
+fn mcp_lan_http_router(
+    address: SocketAddr,
+    endpoint: WebuiMcpEndpoint,
+    retirement: watch::Receiver<()>,
+) -> Router {
+    mcp_http_router(McpHttpState {
+        endpoint: Some(endpoint),
+        retirement: Some(retirement),
+    })
+    .layer(axum::middleware::from_fn(
+        move |request: axum::extract::Request, next: axum::middleware::Next| async move {
+            // Check the declared authority against this socket without trusting forwarded headers.
+            // 对照当前套接字校验请求 authority，不信任代理转发标头。
+            let has_authority = request.headers().contains_key(axum::http::header::HOST)
+                || request.uri().authority().is_some();
+            if !has_authority
+                || !request_host_authority_is_allowed(&request, |value| {
+                    mcp_lan_authority_matches(value, address)
+                })
+            {
+                return AxumStatusCode::FORBIDDEN.into_response();
+            }
+            next.run(request).await
+        },
+    ))
+}
+
+/// Checks whether the HTTP `authority` selects the MCP socket at `address`.
+/// 检查 HTTP `authority` 是否指向 `address` 上的 MCP 套接字。
+/// Returns true for the exact IP and port, allowing the implicit default HTTP port.
+/// IP 和端口精确匹配时返回 true，HTTP 默认端口可省略。
+fn mcp_lan_authority_matches(authority: &str, address: SocketAddr) -> bool {
+    // HTTP clients may omit the port for a listener bound to the standard HTTP port.
+    // 绑定标准 HTTP 端口时，HTTP 客户端可省略端口。
+    const DEFAULT_HTTP_PORT: u16 = 80;
+    match authority.parse::<SocketAddr>() {
+        Ok(candidate) => candidate == address,
+        Err(_) if address.port() == DEFAULT_HTTP_PORT => format!("{authority}:{DEFAULT_HTTP_PORT}")
+            .parse::<SocketAddr>()
+            .is_ok_and(|candidate| candidate == address),
+        Err(_) => false,
+    }
+}
+
+/// Builds the MCP-only router from its dispatcher and retirement state.
+/// 以 MCP 分发器和停用状态构建仅提供 MCP 的路由。
+/// Returns the shared POST, method rejection, and request body limit routes.
+/// 返回共用的 POST、方法拒绝及请求体上限路由。
+fn mcp_http_router(state: McpHttpState) -> Router {
+    Router::new()
+        .route(
+            MCP_SERVICE_HTTP_PATH,
+            post(webui_service_mcp_http_handler)
+                .get(webui_service_mcp_method_not_allowed)
+                .delete(webui_service_mcp_method_not_allowed)
+                .layer(DefaultBodyLimit::max(WEBUI_SERVICE_MCP_BODY_LIMIT_BYTES)),
+        )
+        .with_state(state)
 }
 
 /// Refuses any request whose `Host` (or absolute-form authority) does not name the loopback
@@ -504,21 +607,38 @@ async fn webui_service_loopback_host_middleware(
     request: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> AxumResponse {
-    let mut hosts = request.headers().get_all(axum::http::header::HOST).iter();
-    let host_allowed = match (hosts.next(), hosts.next()) {
-        (None, _) => true,
-        (Some(host), None) => host
-            .to_str()
-            .is_ok_and(vulcan_service_api::webui_service_host_header_is_allowed),
-        (Some(_), Some(_)) => false,
-    };
-    let authority_allowed = request.uri().authority().is_none_or(|authority| {
-        vulcan_service_api::webui_service_host_header_is_allowed(authority.as_str())
-    });
-    if !host_allowed || !authority_allowed {
+    if !request_host_authority_is_allowed(
+        &request,
+        vulcan_service_api::webui_service_host_header_is_allowed,
+    ) {
         return AxumStatusCode::FORBIDDEN.into_response();
     }
     next.run(request).await
+}
+
+/// Validates all supplied host authorities on `request` with the listener's `is_allowed` rule.
+/// 用监听器的 `is_allowed` 规则校验 `request` 提供的全部 Host 和 authority。
+/// Returns false for duplicates, malformed values, or an authority denied by the listener.
+/// 出现重复、格式错误或被监听器拒绝的 authority 时返回 false。
+fn request_host_authority_is_allowed(
+    request: &axum::extract::Request,
+    is_allowed: impl Fn(&str) -> bool,
+) -> bool {
+    // Ambiguous host headers must not choose an authority on behalf of the client.
+    // 含义不明确的 Host 标头不能替客户端选择 authority。
+    let mut hosts = request.headers().get_all(axum::http::header::HOST).iter();
+    // Validate the only supplied host before checking the independent URI authority.
+    // 校验唯一传入的 Host，再检查独立的 URI authority。
+    let host_allowed = match (hosts.next(), hosts.next()) {
+        (None, _) => true,
+        (Some(host), None) => host.to_str().is_ok_and(&is_allowed),
+        (Some(_), Some(_)) => false,
+    };
+    host_allowed
+        && request
+            .uri()
+            .authority()
+            .is_none_or(|authority| is_allowed(authority.as_str()))
 }
 
 /// Returns discovery only to the service WebUI, the fixed debug Vite WebUI, or a native client.
@@ -1793,7 +1913,7 @@ fn webui_service_asset_http_response(
 /// endpoint's answer.
 /// 带任何浏览器 Origin 时返回 `403`（防御 DNS 重绑定）；没有端点时返回 `404`；否则返回端点应答。
 async fn webui_service_mcp_http_handler(
-    AxumState(server_state): AxumState<WebuiServiceHttpState>,
+    AxumState(server_state): AxumState<McpHttpState>,
     headers: AxumHeaderMap,
     body: axum::body::Bytes,
 ) -> AxumResponse {
@@ -1803,7 +1923,19 @@ async fn webui_service_mcp_http_handler(
             "Browser origins cannot call the MCP endpoint.",
         );
     }
-    let Some(endpoint) = server_state.mcp_endpoint else {
+    // A body that finished arriving after an address change may not reach MCP dispatch.
+    // 地址变化后才接收完毕的请求体不得进入 MCP 分发。
+    if server_state
+        .retirement
+        .as_ref()
+        .is_some_and(|retirement| retirement.has_changed().is_err())
+    {
+        return mcp_plain_text_response(
+            AxumStatusCode::SERVICE_UNAVAILABLE,
+            "The MCP LAN listener is no longer active.",
+        );
+    }
+    let Some(endpoint) = server_state.endpoint else {
         return mcp_plain_text_response(
             AxumStatusCode::NOT_FOUND,
             "The MCP endpoint is not available.",
@@ -3625,6 +3757,129 @@ mod tests {
         );
         let response = mcp_request(status_test_router(), "POST", None).await;
         assert_eq!(response.status(), AxumStatusCode::NOT_FOUND);
+    }
+
+    /// Checks the LAN router's exact authority, origin policy, and retired state.
+    /// 检查局域网路由的精确 authority、来源策略与停用状态。
+    /// Takes no parameters and returns unit once request admission assertions pass.
+    /// 无参数，验证请求准入断言后返回单元值。
+    #[tokio::test]
+    async fn mcp_lan_router_exposes_only_mcp_on_its_bound_authority() {
+        // A synthetic private listener address can exercise routing without a configured interface.
+        // 使用合成的私网监听地址验证路由，无需配置网卡。
+        let address: SocketAddr = "192.168.20.3:17891".parse().unwrap();
+        // Closing the retirement channel disables dispatch for bodies completing afterward.
+        // 关闭停用通道后，再完成接收的请求体不能触发分发。
+        let (retirement, retired) = watch::channel(());
+        // Model the common dispatcher's bearer decision without accessing any real token.
+        // 使用合成令牌模拟共用分发器的 Bearer 决策，不访问真实令牌。
+        let endpoint: WebuiMcpEndpoint = Arc::new(|authorization, _| {
+            WebuiMcpDispatch::Ready(ServiceMediaResponse {
+                status: if authorization == Some("Bearer vmcp_fixture") {
+                    200
+                } else {
+                    401
+                },
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+        });
+        // Only the MCP routes are registered on this router.
+        // 此路由器只注册 MCP 路径。
+        let router = mcp_lan_http_router(address, endpoint, retired);
+        // Use the serialized bound socket address as the valid Host header.
+        // 使用绑定套接字的序列化地址作为有效 Host 标头。
+        let host = address.to_string();
+        assert!(mcp_lan_authority_matches(
+            "[fd00::3]",
+            "[fd00::3]:80".parse().unwrap()
+        ));
+        assert!(!mcp_lan_authority_matches("192.168.20.3", address));
+        for (uri, authority, origin, token, expected) in [
+            (
+                MCP_SERVICE_HTTP_PATH,
+                host.as_str(),
+                None,
+                Some("Bearer vmcp_fixture"),
+                200,
+            ),
+            (MCP_SERVICE_HTTP_PATH, host.as_str(), None, None, 401),
+            (
+                MCP_SERVICE_HTTP_PATH,
+                host.as_str(),
+                Some("http://browser.invalid"),
+                Some("Bearer vmcp_fixture"),
+                403,
+            ),
+            (
+                MCP_SERVICE_HTTP_PATH,
+                "alias.invalid:17891",
+                None,
+                Some("Bearer vmcp_fixture"),
+                403,
+            ),
+            (
+                "http://alias.invalid:17891/mcp",
+                host.as_str(),
+                None,
+                Some("Bearer vmcp_fixture"),
+                403,
+            ),
+            (
+                "/rpc",
+                host.as_str(),
+                None,
+                Some("Bearer vmcp_fixture"),
+                404,
+            ),
+            (
+                "/events",
+                host.as_str(),
+                None,
+                Some("Bearer vmcp_fixture"),
+                404,
+            ),
+            (
+                "/health",
+                host.as_str(),
+                None,
+                Some("Bearer vmcp_fixture"),
+                404,
+            ),
+            ("/", host.as_str(), None, Some("Bearer vmcp_fixture"), 404),
+        ] {
+            // The HTTP request carries only the headers under test.
+            // HTTP 请求只携带被测标头。
+            let mut request = axum::http::Request::post(uri).header("host", authority);
+            if let Some(origin) = origin {
+                request = request.header("origin", origin);
+            }
+            if let Some(token) = token {
+                request = request.header("authorization", token);
+            }
+            // Observe admission through the entire LAN-only router.
+            // 通过完整的局域网专用路由观察请求准入。
+            let response = router
+                .clone()
+                .oneshot(request.body(Body::from("{}")).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status().as_u16(), expected, "{uri} {authority}");
+        }
+        drop(retirement);
+        // Simulate a complete request reaching the router just after listener retirement.
+        // 模拟监听器停用后刚完成接收、进入路由的请求。
+        let response = router
+            .oneshot(
+                axum::http::Request::post(MCP_SERVICE_HTTP_PATH)
+                    .header("host", host)
+                    .header("authorization", "Bearer vmcp_fixture")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), AxumStatusCode::SERVICE_UNAVAILABLE);
     }
 
     /// Keeps a pending tool's response alive past five minutes and sends its result once.
