@@ -33,6 +33,9 @@
   bottom: max(calc(var(--vk-u) * 4), calc(50% - var(--vk-dock-h, 132px) / 2));
   max-height: calc(100% - var(--vk-u) * 8);
   overflow-y: auto;
+  /* Let the empty dock receive wheel and touch input over its heading and gaps. */
+  /* 让空会话停靠层在标题和间隙处也能接收滚轮和触摸输入。 */
+  pointer-events: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
   gap: calc(var(--vk-u) * 3);
