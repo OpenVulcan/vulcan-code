@@ -6,9 +6,10 @@ use crate::execution::test_support::{
 };
 use crate::runtime::test_support::{install_source_catalog, with_protocol_variants};
 use crate::{
-    CredentialSecretEnvelope, CredentialSecretMaterial, OAuthTokenSet, PersistedAiConfiguration,
-    ProviderExecutionClient, PublicAiRuntime, ResponsesRouteFeatures, ResponsesWebsocketPolicy,
-    parse_openai_model_catalog,
+    CredentialSecretEnvelope, CredentialSecretMaterial, MediaDeliveryDecision, MediaDeliveryOrigin,
+    MediaDeliveryPlanner, MediaDeliveryPolicy, MediaDeliveryPurpose, MediaDeliveryRejection,
+    MediaDeliveryTarget, OAuthTokenSet, PersistedAiConfiguration, ProviderExecutionClient,
+    PublicAiRuntime, ResponsesRouteFeatures, ResponsesWebsocketPolicy, parse_openai_model_catalog,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -82,7 +83,7 @@ fn model_fixture(
     account.id = "fixture".into();
     // Use the matching discovery schema so the plan supplies only evidence present in its account catalog.
     // 使用对应的发现结构，使套餐只提供其账号目录实际包含的证据。
-    let discovered = if entry == crate::OPENAI_CHATGPT_PLAN_ENTRY_ID {
+    let mut discovered = if entry == crate::OPENAI_CHATGPT_PLAN_ENTRY_ID {
         // Reproduce visible entries from the account-scoped plan directory.
         // 复现套餐账号目录中的可见条目。
         let discovery = json!({"models": models.iter().map(|id| json!({
@@ -90,12 +91,16 @@ fn model_fixture(
         })).collect::<Vec<_>>()});
         // Raw discovery proves visibility but does not supply the model's input modalities.
         // 原始发现证明可见性，但不会提供模型的输入模态。
-        let mut catalog = crate::discovery::parse_openai_chatgpt_plan_catalog(
-            &account.id,
-            1,
-            &discovery.to_string(),
-        )
-        .unwrap();
+        crate::discovery::parse_openai_chatgpt_plan_catalog(&account.id, 1, &discovery.to_string())
+            .unwrap()
+    } else {
+        // Reproduce ID-only OpenAI catalog entries used by the other selector tests.
+        // 复现其他选择测试使用的仅含 ID 的 OpenAI 目录条目。
+        let discovery =
+            json!({"data": models.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()});
+        parse_openai_model_catalog(&account.id, 1, &discovery.to_string()).unwrap()
+    };
+    {
         // Apply the metadata client's manifest enrichment before publishing protocol variants.
         // 发布协议变体前应用元数据客户端的清单补全逻辑。
         let manifests = runtime.bundled_manifests.read().unwrap();
@@ -104,17 +109,10 @@ fn model_fixture(
             entry,
             Some(&account.credential_profile_id),
             protocol,
-            &mut catalog,
+            &mut discovered,
             manifests.manifest(&account.provider_id).unwrap(),
         );
-        catalog
-    } else {
-        // Reproduce ID-only OpenAI catalog entries used by the other selector tests.
-        // 复现其他选择测试使用的仅含 ID 的 OpenAI 目录条目。
-        let discovery =
-            json!({"data": models.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()});
-        parse_openai_model_catalog(&account.id, 1, &discovery.to_string()).unwrap()
-    };
+    }
     config
         .connection_graph
         .add_connection(&runtime.providers().unwrap(), account)
@@ -504,5 +502,78 @@ fn chatgpt_plan_discovery_enables_declared_image_and_file_inputs() {
         assert!(parts.contains(&json!({
             "type": "input_file", "file_data": "data:application/pdf;base64,AA==", "filename": "document.pdf"
         })));
+    }
+}
+
+/// Checks new and replayed GPT vision inputs on each bundled OpenAI Responses entry.
+/// 检查每个随包 OpenAI Responses 入口的新读图输入和历史重放。
+/// Takes no parameters and returns unit after verifying delivery decisions.
+/// 无参数，验证投递决策后返回单元值。
+#[test]
+fn openai_vision_keeps_bmp_out_of_native_media_delivery() {
+    // Use the reported model and freeze each entry through normal model selection.
+    // 使用报错对应模型，通过正常模型选择冻结各入口。
+    let model_id = "gpt-6.2-sol";
+    for (entry, protocol) in [
+        ("public-api", OPENAI_RESPONSES_PROFILE_ID),
+        (
+            crate::OPENAI_CHATGPT_PLAN_ENTRY_ID,
+            OPENAI_RESPONSES_PROFILE_ID,
+        ),
+        ("codex-subscription", OPENAI_CODEX_RESPONSES_PROFILE_ID),
+    ] {
+        // Use an offline credential catalog and the actual compiled manifest.
+        // 使用离线凭据目录和实际编译的清单。
+        let (runtime, config) = model_fixture(entry, protocol, &[model_id]);
+        // The selected route owns the exact constraints used for attachments and read_media.
+        // 所选路由持有附件和 read_media 使用的精确约束。
+        let selection = runtime
+            .resolve_connection_model_selection(&config, "fixture", "openai", model_id)
+            .unwrap();
+        // Omit upload availability to exercise the previously unbounded inline path.
+        // 不提供上传通道，以覆盖先前未限制格式的内联路径。
+        let target = MediaDeliveryTarget {
+            profile_id: &selection.route.protocol_route.protocol_profile_id,
+            model_inputs: &selection.model.capabilities.input_resources,
+            constraint: selection
+                .route
+                .protocol_route
+                .input_resource_constraints
+                .iter()
+                .find(|constraint| constraint.resource_kind == ResourceKind::Image),
+            upload: None,
+        };
+        // Reserve resources under normal conversation delivery policy.
+        // 使用常规会话投递策略预留资源。
+        let mut planner = MediaDeliveryPlanner::new(
+            MediaDeliveryPolicy::default(),
+            MediaDeliveryPurpose::Conversation,
+        )
+        .unwrap();
+        // A historical inline snapshot must also obey the current route's format restrictions.
+        // 历史内联快照同样必须服从当前路由的格式限制。
+        for origin in [
+            MediaDeliveryOrigin::NewIntent,
+            MediaDeliveryOrigin::HistoricalInline,
+        ] {
+            assert_eq!(
+                planner
+                    .plan(target.facts(ResourceKind::Image, "image/bmp", 64, origin, 1))
+                    .unwrap(),
+                MediaDeliveryDecision::Attachment {
+                    reason: MediaDeliveryRejection::TargetUnsupported,
+                },
+                "{entry} must keep raw BMP out of model input ({origin:?})"
+            );
+            for mime in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+                assert!(
+                    matches!(
+                        planner.plan(target.facts(ResourceKind::Image, mime, 64, origin, 1)),
+                        Ok(MediaDeliveryDecision::Inline { .. })
+                    ),
+                    "{entry} must admit {mime} as image input ({origin:?})"
+                );
+            }
+        }
     }
 }

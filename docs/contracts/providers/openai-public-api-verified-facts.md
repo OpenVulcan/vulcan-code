@@ -58,6 +58,12 @@ ChatGPT 套餐按官方流程向 `POST https://api.openai.com/v1/responses` 发�
 这两个订阅入口收到缺少媒体类型的 HTTP 200 时，由各自的 SSE 解码器校验正文和终态。
 显式返回错误媒体类型、其他成功状态缺少媒体类型，以及公开 API 缺少媒体类型，仍按原规则报错。
 
+### GPT 读图格式
+
+2026-12-08 核对 [OpenAI 读图文档](https://developers.openai.com/api/docs/guides/images-vision#image-input-requirements)。公开 Responses API 支持 JPEG、PNG、WebP 和非动图 GIF。ChatGPT 套餐调用同一端点，Codex 订阅沿用其图片上传通道已声明的 MIME。用户提交的 `gpt-6.2-sol` 错误记录显示，原始 BMP 作为 `input_image.image_url` 输入时会被上游拒绝。
+
+三个 Responses 入口的图片约束在发起请求前生效。新草稿图片或 `read_media` 读取的 BMP 可经本地转换后投递支持的格式。历史重放重新校验图片类型，原始 BMP 只投影附件信息及不可见原因。
+
 ## 同步图片生成
 
 媒体入口注册 `gpt-image-2`、`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst`、`gpt-image-2.6-flare`

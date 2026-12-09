@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "openai",
-  "revision": 35,
-  "published_at": "2026-11-24T15:36:40Z",
+  "revision": 36,
+  "published_at": "2026-12-08T08:01:47Z",
   "engine_contract": {
     "minimum_manifest_engine": 6,
     "required_protocol_profiles": [
@@ -70,6 +70,7 @@
           "input_resource_constraints": [
             {
               "resource_kind": "image",
+              "accepted_mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
               "upload_channel_refs": ["public-api.image-file"]
             },
             {
@@ -139,6 +140,12 @@
         {
           "protocol_profile_id": "openai-responses.v1",
           "endpoint_path": "/responses",
+          "input_resource_constraints": [
+            {
+              "resource_kind": "image",
+              "accepted_mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"]
+            }
+          ],
           "usage_profile_refs": [],
           "request_profile_refs": [],
           "response_profile_refs": [],
@@ -189,6 +196,7 @@
           "input_resource_constraints": [
             {
               "resource_kind": "image",
+              "accepted_mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"],
               "upload_channel_refs": ["codex-subscription.image-file"]
             }
           ],
@@ -4904,6 +4912,10 @@
   "provenance": {
     "status": "verified",
     "sources": [
+      {
+        "url": "https://developers.openai.com/api/docs/guides/images-vision#image-input-requirements",
+        "note": "Reviewed on 2026-12-08. GPT vision input accepts JPEG, PNG, WebP and non-animated GIF. A user request to gpt-6.2-sol returned unsupported image format: image/bmp. The public API and ChatGPT Plan use the public Responses endpoint. The Codex subscription Responses route uses the image types already declared by its upload channel. The conversation route constraints apply to inline images as well as uploads."
+      },
       {
         "url": "https://developers.openai.com/api/reference/resources/images/methods/edit",
         "note": "The public Images Edits API accepts ordered reference images for GPT Image 2 and both GPT Image 2.5 models, with model-specific editing options."
