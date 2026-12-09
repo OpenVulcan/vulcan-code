@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "open-design",
-  "revision": 13,
-  "published_at": "2026-12-04T13:37:05Z",
+  "revision": 14,
+  "published_at": "2026-12-07T09:26:35Z",
   "engine_contract": {
     "minimum_manifest_engine": 1,
     "required_protocol_profiles": [
@@ -840,12 +840,11 @@
       ],
       "selected_protocol": "openai-chat-completions.v1",
       "capabilities": {
-        "input_resources": [],
         "output_limit": 32000,
         "structured_output": "unsupported",
-        "evidence_revision": "open-design.minimax-m4.2026-12-04"
+        "evidence_revision": "open-design.minimax-m4.2026-12-07"
       },
-      "provenance_ref": "builtin:open-design.minimax-m4.2026-12-04"
+      "provenance_ref": "builtin:open-design.minimax-m4.2026-12-07"
     },
     {
       "rule_id": "gpt-6.2-sol",
@@ -1935,6 +1934,10 @@
         "note": "Go API Key completed streaming MiniMax M4 Chat requests. The model returns text, ignores strict JSON Schema and JSON Object, and accepted low, medium, high, xhigh and max. The authenticated directory reports text input, 1,000,000 context and 32,000 output."
       },
       {
+        "url": "builtin:open-design.minimax-m4.2026-12-07",
+        "note": "Go API Key completed two Chat requests with distinct inline PNGs in image_url content blocks. Both responses returned minimax-m4 and correctly named each image's quadrant colors. The authenticated models directory still advertises text input. The route inherits the core image input capability based on these live requests."
+      },
+      {
         "url": "builtin:open-design.catalog-tier.2026-12-04",
         "note": "Authenticated plan and full catalogs report exact IDs, allowed modalities and output budgets. Higher-tier declarations use the service's model-specific protocol and effort documentation; authorization continues to come from the plain models endpoint. GPT-6.2 Sol returns tier_request_kind_not_entitled on the available Go key. GLM-5.3 Flash-X is absent from both lists and returns model_not_found."
       },
@@ -1979,6 +1982,6 @@
         "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
       }
     ],
-    "verified_at": "2026-12-04T13:35:57Z"
+    "verified_at": "2026-12-07T09:15:29Z"
   }
 }

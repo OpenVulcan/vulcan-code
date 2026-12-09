@@ -344,3 +344,7 @@ Go API Key 的普通 `GET /v1/models` 返回 15 个启用项，`?all=true` 返�
 Gemini 4 三款及 Muse Ember 在会话线路上声明图片、文件和音频，Qwen4 Max 声明图片。视频输入仍需验证 OpenDesign Chat 对应请求字段的投影。
 
 `magi-2` 的目录记录显示视频输出且 Go 账号 `enabled: true`。[官方媒体验证路径](https://go.open-design.ai/models/magi-2/#api) 使用独立的 `amr-api.open-design.ai`，任务创建带 `Idempotency-Key`，状态和 MP4 下载需要鉴权。现有 Go Key 对测试状态和内容查询均返回 403。本次将其保留在取证记录中，视频扩展接入仍缺可用凭据和创建到下载的验证。新一批图像、音视频型号的专用调用也尚待对应套餐验收。
+
+## 2026-12-07 MiniMax M4 图片输入
+
+OpenDesign Go 的 `GET /v1/models` 仍将 `minimax-m4` 的 `architecture.input_modalities` 报为 `["text"]`。通过 `POST /v1/chat/completions` 的 `image_url` 内容块分别内联两张不同的 PNG，两次均返回 200，模型正确识别了两张图各自四个象限的颜色。清单按这条线路的实测结果继承核心模型的图片输入能力。证据修订为 `open-design.minimax-m4.2026-12-07`。

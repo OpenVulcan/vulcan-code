@@ -202,22 +202,19 @@ fn open_design_routes_gpt_to_responses_and_claude_to_messages() {
 /// 检查已声明媒体线路的编码形状与私有路径隔离；验证成功返回单元值。
 #[test]
 fn open_design_encodes_declared_media_without_private_paths() {
-    // Production selection freezes the model-specific resource constraints as well as the route.
-    // 生产选择链同时冻结模型专属资源约束与线路。
-    let (runtime, configuration) = open_design_runtime(&[
-        "deepseek-v4.1-flash",
-        "gemini-4-carbon",
-        "claude-haiku-5.5",
-        "mimo-v2.6-pro",
-    ]);
-    // Keep one encoder for all supported media families.
-    // 对所有支持的媒体族复用同一编码器。
-    let client = client();
     // These synthetic bytes check serialization, while live acceptance is recorded separately.
     // 合成字节只检查序列化，真实网关验收另行记录。
     let cases = [
         (
             "deepseek-v4.1-flash",
+            ResourceKind::Image,
+            "image/png",
+            "image_url",
+            "/image_url/url",
+            json!("data:image/png;base64,aGVsbG8="),
+        ),
+        (
+            "minimax-m4",
             ResourceKind::Image,
             "image/png",
             "image_url",
@@ -249,6 +246,15 @@ fn open_design_encodes_declared_media_without_private_paths() {
             json!({"data": "aGVsbG8=", "format": "wav"}),
         ),
     ];
+    // Discover exactly the model identities exercised by the media cases.
+    // 只发现媒体用例实际覆盖的模型身份。
+    let model_ids: Vec<_> = cases.iter().map(|(model_id, ..)| *model_id).collect();
+    // Production selection freezes the model-specific resource constraints as well as the route.
+    // 生产选择链同时冻结模型专属资源约束与线路。
+    let (runtime, configuration) = open_design_runtime(&model_ids);
+    // Keep one encoder for all supported media families.
+    // 对所有支持的媒体族复用同一编码器。
+    let client = client();
     for (model_id, kind, mime, block_type, pointer, expected) in cases {
         // Resolve the exact model rather than applying a generic protocol-only route.
         // 解析精确模型，而不是应用仅含通用协议的线路。
@@ -313,6 +319,49 @@ fn open_design_encodes_declared_media_without_private_paths() {
             before
         );
     }
+}
+
+/// Checks the effective MiniMax M4 input capabilities after OpenDesign discovery; takes no parameters and returns unit.
+/// 检查 OpenDesign 发现后的 MiniMax M4 生效输入能力；无参数，返回单元值。
+#[test]
+fn open_design_minimax_m4_discovery_exposes_image_input() {
+    // Reproduce the gateway's enabled model record with its text-only architecture metadata.
+    // 复现网关已启用模型条目及其纯文本架构元数据。
+    let mut catalog = parse_openai_model_catalog(
+        "open-design-test",
+        1,
+        r#"{"data":[{"id":"minimax-m4","enabled":true,"architecture":{"input_modalities":["text"],"output_modalities":["text"]}}]}"#,
+    )
+    .expect("MiniMax M4 discovery response");
+    // Keep the manifest loading and catalog enrichment on the production paths.
+    // 使用生产链路加载清单并补全目录。
+    let runtime = PublicAiRuntime::unavailable().expect("isolated provider runtime");
+    // The bundled catalog holds both the OpenDesign rule and its compiled core inheritance.
+    // 随包目录持有 OpenDesign 规则及已编译的核心模型继承结果。
+    let manifests = runtime.bundled_manifests.read().expect("bundled manifests");
+    crate::discovery::enrich_compatible_model_catalog_with_manifest(
+        "open-design",
+        "design-plan",
+        Some("api-key"),
+        OPENAI_CHAT_PROFILE_ID,
+        &mut catalog,
+        manifests
+            .manifest("open-design")
+            .expect("OpenDesign manifest"),
+    );
+    // Use the exact model identifier so the test survives catalog growth.
+    // 按精确模型标识定位，避免测试受目录扩展影响。
+    let model = catalog
+        .models
+        .iter()
+        .find(|model| model.id == "minimax-m4")
+        .expect("discovered MiniMax M4");
+    assert!(
+        model
+            .capabilities
+            .input_resources
+            .contains(&ResourceKind::Image)
+    );
 }
 
 /// Returns the sorted OpenDesign image target ids available to one runtime and configuration.
