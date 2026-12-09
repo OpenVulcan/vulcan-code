@@ -37,6 +37,8 @@
   scrollbar-width: none;
   gap: calc(var(--vk-u) * 3);
 }
+/* The empty dock is the scroll container; keep its children at intrinsic height so a long draft cannot shrink the composer and clip its toolbar. */
+.vk-dock[data-mode="empty"] > * { flex: 0 0 auto; }
 /* The dedicated wizard spans the conversation height so a tall step scrolls inside it. */
 /* 专职向导占满会话高度，较高的步骤在其内部滚动。 */
 .vk-dock[data-mode="wizard"] { top: calc(var(--vk-u) * 4); justify-content: center; }
