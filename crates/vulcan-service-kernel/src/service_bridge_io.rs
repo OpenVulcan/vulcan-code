@@ -371,36 +371,42 @@ pub(crate) async fn run_webui_service_http_bridge(
     let browser_download_state = state.clone();
     let static_root = webui_static_root(manifest_static_root);
     let mcp_server = crate::mcp_service::install_mcp_server(event_emitter.clone(), &state)?;
-    // Both MCP listeners dispatch through the same server and per-client bearer authorization.
-    // 两种 MCP 监听器均通过同一个服务器分发并逐客户端校验 Bearer 授权。
-    let mcp_endpoint: vulcan_service_host::WebuiMcpEndpoint =
-        Arc::new(move |authorization, body| {
-            // Keep transport projection identical for immediate and streamed replies.
-            // 即时应答和流式应答共用相同的传输投影。
-            let project = |response: vulcan_mcp_service::McpHttpResponse| {
-                vulcan_service_api::ServiceMediaResponse {
-                    status: response.status,
-                    headers: response.headers,
-                    body: response.body,
-                }
-            };
-            match mcp_server.dispatch_post(authorization, body) {
-                vulcan_mcp_service::McpHttpDispatch::Ready(response) => {
-                    vulcan_service_host::WebuiMcpDispatch::Ready(project(response))
-                }
-                vulcan_mcp_service::McpHttpDispatch::ToolCall(call) => {
-                    vulcan_service_host::WebuiMcpDispatch::ToolCall(Box::pin(async move {
-                        project(call.await)
-                    }))
-                }
+    // Read current bearer authorization from the same server that will dispatch the request.
+    // 从随后分发请求的同一服务器读取当前 Bearer 授权。
+    let admission_server = Arc::clone(&mcp_server);
+    // Convert MCP responses to the host's response type, including admission failures.
+    // 将 MCP 应答转换为宿主使用的应答类型，也用于准入失败的情况。
+    let project =
+        |response: vulcan_mcp_service::McpHttpResponse| vulcan_service_api::ServiceMediaResponse {
+            status: response.status,
+            headers: response.headers,
+            body: response.body,
+        };
+    // Both transports check admission before body reads and again at dispatch.
+    // 两种传输均在读取正文前校验准入，并在分发时再次校验。
+    let mcp_endpoint = vulcan_service_host::WebuiMcpEndpoint::new(
+        move |authorization| {
+            admission_server
+                .authorize_post(authorization)
+                .map_err(project)
+        },
+        move |authorization, body| match mcp_server.dispatch_post(authorization, body) {
+            vulcan_mcp_service::McpHttpDispatch::Ready(response) => {
+                vulcan_service_host::WebuiMcpDispatch::Ready(project(response))
             }
-        });
+            vulcan_mcp_service::McpHttpDispatch::ToolCall(call) => {
+                vulcan_service_host::WebuiMcpDispatch::ToolCall(Box::pin(async move {
+                    project(call.await)
+                }))
+            }
+        },
+    );
     state
         .lock()
         .map_err(|error| error.to_string())?
         .mcp_lan_endpoint = Some(crate::mcp_service::lan::McpLanEndpoint::new(
         port,
-        Arc::clone(&mcp_endpoint),
+        mcp_endpoint.clone(),
     ));
     let service_config = WebuiServiceHttpConfig {
         discovery: shared_discovery,

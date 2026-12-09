@@ -19,6 +19,7 @@ use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use tokio::sync::oneshot;
 use vulcan_mcp_service::{McpServer, issue_client_token};
 use vulcan_provider_adapters::{AvailableProviderToolTarget, ManifestSourceLayer};
 use vulcan_provider_config::provider_config::{
@@ -36,8 +37,8 @@ use vulcan_service_host::MCP_SERVICE_HTTP_PATH;
 
 use crate::SharedServiceBridgeState;
 use crate::service_state_access::{
-    begin_provider_configuration_transaction, mutate_provider_configuration,
-    provider_configuration_from_state,
+    ProviderConfigurationTransaction, begin_provider_configuration_transaction,
+    mutate_provider_configuration, provider_configuration_from_state,
 };
 
 pub(crate) use backend::KernelMcpBackend;
@@ -143,8 +144,8 @@ pub(crate) async fn service_set_mcp_service_lan_ip(
 
 /// Applies `change` to the MCP endpoint settings in the latest configuration held by `state`.
 /// 将 `change` 应用到 `state` 持有的最新 MCP 端点配置。
-/// Returns the saved settings after activating the prepared listener, or a pre-commit error.
-/// 激活已准备的监听器后返回保存的设置，提交前失败则返回错误。
+/// Returns the saved settings after activating the prepared listener and releasing any retired socket.
+/// 激活已准备的监听器并释放已停用的套接字后返回保存的设置。
 async fn save_endpoint_configuration(
     state: &SharedServiceBridgeState,
     change: impl FnOnce(&mut PersistedMcpServiceConfiguration),
@@ -152,6 +153,37 @@ async fn save_endpoint_configuration(
     // Share the same serialization and persistence as client and Provider settings writes.
     // 与客户端及 Provider 设置写入共用序列化和持久化事务。
     let transaction = begin_provider_configuration_transaction().await;
+    // Publish the runtime and listener together, then release the service lock before awaiting socket closure.
+    // 一并发布运行时与监听器，并在等待套接字关闭前释放服务锁。
+    let (saved, retired_socket) = apply_mcp_endpoint_configuration(&transaction, state, change)?;
+    if let Some(retired_socket) = retired_socket {
+        // Keep the transaction until the port is reusable, even if the RPC caller disconnects.
+        // 即使 RPC 客户端断开，也保留事务直到端口可再次绑定。
+        tokio::spawn(async move {
+            let _ = retired_socket.await;
+            drop(transaction);
+        })
+        .await
+        .map_err(|error| format!("Failed to confirm MCP LAN socket closure: {error}"))?;
+    }
+    Ok(saved)
+}
+
+/// Uses `transaction` to persist `change` in `state` and publish its prepared listener.
+/// 使用 `transaction` 持久化 `state` 中的 `change`，并发布已准备的监听器。
+/// Returns the saved settings and, if a socket was retired, its release receipt.
+/// 返回保存的设置，若有已停用的套接字，同时返回释放回执。
+fn apply_mcp_endpoint_configuration(
+    transaction: &ProviderConfigurationTransaction,
+    state: &SharedServiceBridgeState,
+    change: impl FnOnce(&mut PersistedMcpServiceConfiguration),
+) -> Result<
+    (
+        PersistedMcpServiceConfiguration,
+        Option<oneshot::Receiver<()>>,
+    ),
+    String,
+> {
     // Keep configuration, listener preparation, and publication ordered under the service lock.
     // 在服务锁内保持配置、监听器准备及发布顺序一致。
     let mut guard = state.lock().map_err(|error| error.to_string())?;
@@ -199,10 +231,13 @@ async fn save_endpoint_configuration(
         transaction.persist(&configuration, "Failed to save the MCP endpoint settings")?;
         runtime.provider_configuration = configuration;
     }
-    if let Some((endpoint, binding)) = prepared {
-        endpoint.apply(binding);
-    }
-    Ok(runtime.provider_configuration.mcp_service.clone())
+    // Capture release of the old socket separately from any accepted HTTP responses.
+    // 分开跟踪旧套接字释放与已接收 HTTP 请求的应答。
+    let retired_socket = prepared.and_then(|(endpoint, binding)| endpoint.apply(binding));
+    Ok((
+        runtime.provider_configuration.mcp_service.clone(),
+        retired_socket,
+    ))
 }
 
 /// Creates one client and returns its token, which is shown only this once.

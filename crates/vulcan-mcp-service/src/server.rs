@@ -266,40 +266,46 @@ impl McpServer {
         }
     }
 
-    /// Authenticates `authorization` and validates `body` before returning a response or tool future.
-    /// 先认证 `authorization` 并校验 `body`，再返回应答或工具任务。
-    pub fn dispatch_post(
-        self: &Arc<Self>,
+    /// Checks the raw `authorization` header before the HTTP host accepts a request body.
+    /// 在 HTTP 宿主接收请求体前校验原始 `authorization` 标头。
+    /// Returns admission without recording usage, or the usual MCP HTTP authentication response.
+    /// 返回准入结果且不记录用量，或标准 MCP HTTP 认证应答。
+    pub fn authorize_post(&self, authorization: Option<&str>) -> Result<(), McpHttpResponse> {
+        self.authenticated_client(authorization).map(|_| ())
+    }
+
+    /// Resolves the current client for the raw `authorization` header.
+    /// 根据原始 `authorization` 标头解析当前客户端。
+    /// Returns the live client with its grants, or the response for a denied request.
+    /// 返回包含当前授权的客户端，或请求被拒绝时的应答。
+    fn authenticated_client(
+        &self,
         authorization: Option<&str>,
-        body: &[u8],
-    ) -> McpHttpDispatch {
-        let configuration = match self
+    ) -> Result<McpServiceClient, McpHttpResponse> {
+        // Both admission checks use the current configuration rather than retaining stale grants.
+        // 两次准入校验都使用当前配置，避免沿用已失效的授权。
+        let configuration = self
             .backend
             .configuration()
             .and_then(normalize_mcp_service_configuration)
-        {
-            Ok(configuration) => configuration,
-            Err(error) => {
-                return McpHttpResponse::text(
+            .map_err(|error| {
+                McpHttpResponse::text(
                     500,
                     &format!("The MCP service configuration is invalid: {error}"),
                 )
-                .into();
-            }
-        };
-        let client = match authenticate(&configuration, authorization) {
-            Ok(client) => client.clone(),
-            Err(McpAuthFailure::ServiceDisabled) => {
-                return McpHttpResponse::text(
-                    503,
-                    "The Vulcan Code MCP service is disabled. Enable it in Settings > MCP service.",
-                )
-                .into();
-            }
+            })?;
+        match authenticate(&configuration, authorization) {
+            Ok(client) => Ok(client.clone()),
+            Err(McpAuthFailure::ServiceDisabled) => Err(McpHttpResponse::text(
+                503,
+                "The Vulcan Code MCP service is disabled. Enable it in Settings > MCP service.",
+            )),
             Err(failure @ (McpAuthFailure::MissingToken | McpAuthFailure::InvalidToken)) => {
                 // Log only the category so a reconnect can be traced without storing credentials.
                 // 只记录失败类别，便于排查重连且不保存凭据。
                 tracing::warn!(auth_failure = ?failure, "External MCP authentication rejected");
+                // Share the bearer challenge between header admission and dispatch.
+                // 请求头准入与请求分发复用同一 Bearer 认证质询。
                 let mut response = McpHttpResponse::text(
                     401,
                     "A valid Vulcan Code MCP client token is required as `Authorization: Bearer <token>`.",
@@ -308,8 +314,25 @@ impl McpServer {
                     String::from("WWW-Authenticate"),
                     String::from("Bearer realm=\"vulcan-code-mcp\""),
                 ));
-                return response.into();
+                Err(response)
             }
+        }
+    }
+
+    /// Authenticates the raw `authorization` header again and validates `body` before dispatch.
+    /// 在分发前重新认证原始 `authorization` 标头并校验 `body`。
+    /// Returns an immediate HTTP response or a pending tool response using the client's current grants.
+    /// 按客户端当前授权返回即时 HTTP 应答或待完成的工具应答。
+    pub fn dispatch_post(
+        self: &Arc<Self>,
+        authorization: Option<&str>,
+        body: &[u8],
+    ) -> McpHttpDispatch {
+        // A token can be revoked or its grants edited while the HTTP body is arriving.
+        // HTTP 正文接收期间，令牌可能被撤销或授权可能被修改。
+        let client = match self.authenticated_client(authorization) {
+            Ok(client) => client,
+            Err(response) => return response.into(),
         };
         self.record_usage(&client.id, false);
         let message: Value = match serde_json::from_slice(body) {

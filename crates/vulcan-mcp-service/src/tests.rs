@@ -406,10 +406,23 @@ async fn authentication_gates_every_request() {
     let ping = json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" });
     assert_eq!(post(&server, None, ping.clone()).await.0, 401);
     assert_eq!(post(&server, Some("vmcp_wrong"), ping.clone()).await.0, 401);
+
+    // Admission must return the bearer challenge without recording an authenticated request.
+    // 准入须返回 Bearer 认证质询，且不记录已认证请求。
+    let challenge = server.authorize_post(None).unwrap_err();
+    assert_eq!(challenge.status, 401);
+    assert!(challenge.headers.iter().any(|(name, value)| {
+        name.eq_ignore_ascii_case("WWW-Authenticate") && value.starts_with("Bearer ")
+    }));
+    // Authenticate a fixture header before any body is sent.
+    // 在发送任何正文前鉴权夹具标头。
+    let authorization = format!("Bearer {FULL_TOKEN}");
+    server.authorize_post(Some(&authorization)).unwrap();
+    assert_eq!(server.client_usage("full").last_used_at_ms, None);
     assert_eq!(post(&server, Some(FULL_TOKEN), ping.clone()).await.0, 200);
 
-    // Replacing the configured digest rejects the previous bearer and accepts the new one.
-    // 替换配置里的摘要后拒绝旧令牌并接受新令牌。
+    // Rotate the digest after header admission so the next dispatch must reject the old bearer.
+    // 在标头准入之后轮换摘要，使下一次分发必须拒绝旧令牌。
     let rotated_token = "vmcp_rotated_fixture";
     backend.configuration.lock().unwrap().clients[0].token_sha256 = token_sha256_hex(rotated_token);
     assert_eq!(post(&server, Some(FULL_TOKEN), ping.clone()).await.0, 401);

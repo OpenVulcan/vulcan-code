@@ -177,9 +177,20 @@ impl McpServiceBackend for KernelMcpBackend {
             .await
     }
 
+    /// Returns the running MCP configuration or an error if Core has no active runtime.
+    /// 返回运行中的 MCP 配置，若 Core 尚无活动运行时则返回错误。
     fn configuration(&self) -> Result<PersistedMcpServiceConfiguration, String> {
-        let state = self.state()?;
-        Ok(crate::service_state_access::provider_configuration_from_state(&state)?.mcp_service)
+        // Header and dispatch checks need only the MCP section of the live configuration.
+        // 请求头准入和分发校验只需要实时配置中的 MCP 部分。
+        self.with_state(|state| {
+            state
+                .agent_runtime
+                .as_ref()
+                .map(|runtime| runtime.provider_configuration.mcp_service.clone())
+                .ok_or_else(|| {
+                    String::from("service is still starting; agent runtime is not ready")
+                })
+        })
     }
 
     async fn projects(&self) -> Result<Vec<McpProject>, String> {

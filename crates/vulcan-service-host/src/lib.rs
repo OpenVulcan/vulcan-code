@@ -23,7 +23,8 @@ use axum::{
     Json, Router,
     body::Body as AxumBody,
     extract::{
-        DefaultBodyLimit, OriginalUri as AxumOriginalUri, Path as AxumPath, State as AxumState,
+        DefaultBodyLimit, FromRequest, OriginalUri as AxumOriginalUri, Path as AxumPath,
+        State as AxumState,
         ws::{Message as AxumWsMessage, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap as AxumHeaderMap, Method as AxumMethod, StatusCode as AxumStatusCode},
@@ -36,7 +37,7 @@ use axum::{
 use futures_util::{SinkExt, StreamExt};
 use tokio::{
     net::TcpListener,
-    sync::{broadcast, watch},
+    sync::{broadcast, oneshot, watch},
 };
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 use uuid::Uuid;
@@ -83,10 +84,41 @@ pub type WebuiSessionResourceResolver = Arc<
 pub type WebuiBrowserDownloadResolver =
     Arc<dyn Fn(String, String, bool) -> WebuiSessionResourceFuture + Send + Sync + 'static>;
 
-/// Answers one MCP POST from its `Authorization` header value and raw JSON body.
-/// 根据 `Authorization` 标头值与原始 JSON 请求体应答一次 MCP POST。
-pub type WebuiMcpEndpoint =
-    Arc<dyn Fn(Option<&str>, &[u8]) -> WebuiMcpDispatch + Send + Sync + 'static>;
+/// Checks whether the MCP bearer header admits reading a request body.
+/// 校验 MCP Bearer 标头是否允许读取请求体。
+type McpPostAdmission = dyn Fn(Option<&str>) -> Result<(), ServiceMediaResponse> + Send + Sync;
+
+/// Dispatches one MCP POST using the bearer header and its bounded request body.
+/// 根据 Bearer 标头和已限制大小的请求体分发一次 MCP POST。
+type McpPostDispatcher = dyn Fn(Option<&str>, &[u8]) -> WebuiMcpDispatch + Send + Sync;
+
+/// Shared MCP admission and dispatch for both the local and the optional LAN listener.
+/// 本机监听器和可选局域网监听器共用的 MCP 准入与分发。
+#[derive(Clone)]
+pub struct WebuiMcpEndpoint {
+    /// Authenticates the header before reading any body bytes.
+    /// 在读取正文前校验请求头的身份。
+    admit: Arc<McpPostAdmission>,
+    /// Rechecks the client and dispatches using its current grants.
+    /// 重新校验客户端并按其当前授权分发。
+    dispatch: Arc<McpPostDispatcher>,
+}
+
+impl WebuiMcpEndpoint {
+    /// Builds a shared endpoint from `admit`, a header-only check, and `dispatch`, a body handler.
+    /// 用仅校验请求头的 `admit` 和处理正文的 `dispatch` 构建共用端点。
+    /// Returns a clonable endpoint that checks admission before reading a request body.
+    /// 返回可克隆端点，在读取请求体前校验准入。
+    pub fn new(
+        admit: impl Fn(Option<&str>) -> Result<(), ServiceMediaResponse> + Send + Sync + 'static,
+        dispatch: impl Fn(Option<&str>, &[u8]) -> WebuiMcpDispatch + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            admit: Arc::new(admit),
+            dispatch: Arc::new(dispatch),
+        }
+    }
+}
 
 /// HTTP path used by both local and LAN MCP clients.
 /// 本机与局域网 MCP 客户端共用的 HTTP 路径。
@@ -102,6 +134,22 @@ struct McpHttpState {
     /// Closed when an optional LAN listener stops accepting requests.
     /// 可选局域网监听器停止接收请求时关闭。
     retirement: Option<watch::Receiver<()>>,
+}
+
+impl McpHttpState {
+    /// Returns the rejection for a retired LAN listener, or no response while admission is open.
+    /// 局域网监听器已停用时返回拒绝应答，仍允许准入时返回空。
+    fn retired_response(&self) -> Option<AxumResponse> {
+        self.retirement
+            .as_ref()
+            .is_some_and(|retirement| retirement.has_changed().is_err())
+            .then(|| {
+                mcp_plain_text_response(
+                    AxumStatusCode::SERVICE_UNAVAILABLE,
+                    "The MCP LAN listener is no longer active.",
+                )
+            })
+    }
 }
 
 /// An immediate MCP response or an authorized tool call whose response may stream.
@@ -176,6 +224,10 @@ pub type SharedWebuiServiceDiscoverySnapshot = Arc<Mutex<WebuiServiceDiscoverySn
 /// Maximum JSON-RPC body accepted by the MCP endpoint; tool arguments are small JSON documents.
 /// MCP 端点允许接收的最大 JSON-RPC 请求体；工具参数都是小型 JSON 文档。
 const WEBUI_SERVICE_MCP_BODY_LIMIT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum time to read an admitted MCP request body.
+/// 读取已准入 MCP 请求体的最长时间。
+const MCP_REQUEST_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Service event sink that forwards events into the browser WebSocket bus.
 /// 将服务事件转发到浏览器 WebSocket 总线的事件接收器。
@@ -513,26 +565,67 @@ pub fn build_webui_service_router(config: WebuiServiceHttpConfig) -> Router {
         ))
 }
 
-/// Serves only MCP on the supplied bound `listener` and shuts down when `retirement` closes.
-/// 仅在传入的已绑定 `listener` 上提供 MCP，`retirement` 关闭后停止监听。
-/// `endpoint` supplies the authenticated MCP dispatcher. Returns the transport result.
-/// `endpoint` 提供经鉴权的 MCP 分发器，返回传输层运行结果。
-pub async fn serve_mcp_lan_http_listener(
+/// Signals when Axum drops the listener, before it drains accepted connections.
+/// 在 Axum 释放监听套接字时发出信号，该时刻早于已接收连接的排空。
+struct McpLanListener {
+    /// Rust drops fields in order, so release the socket before notifying its owner.
+    /// Rust 按字段顺序销毁，因此先释放套接字再通知所有者。
+    socket: TcpListener,
+    /// Closing the channel confirms the bound socket has been dropped.
+    /// 关闭通道表示已绑定套接字已释放。
+    _socket_closed: oneshot::Sender<()>,
+}
+
+impl axum::serve::Listener for McpLanListener {
+    /// Type of each accepted connection.
+    /// 每条已接收连接的类型。
+    type Io = tokio::net::TcpStream;
+    /// Type of local and peer socket addresses.
+    /// 本机及对端套接字地址类型。
+    type Addr = SocketAddr;
+
+    /// Returns the next connection and peer address, with Axum's standard accept error handling.
+    /// 使用 Axum 的标准接收错误处理，返回下一条连接及对端地址。
+    async fn accept(&mut self) -> (Self::Io, Self::Addr) {
+        axum::serve::Listener::accept(&mut self.socket).await
+    }
+
+    /// Returns the bound address, or its underlying socket error.
+    /// 返回已绑定地址或底层套接字错误。
+    fn local_addr(&self) -> std::io::Result<Self::Addr> {
+        self.socket.local_addr()
+    }
+}
+
+/// Serves the authenticated `endpoint` on `listener` until `retirement` closes.
+/// 在 `listener` 上提供经鉴权的 `endpoint`，直到 `retirement` 关闭。
+/// Closes `socket_closed` when the bound socket is released and returns a future for the transport result.
+/// 已绑定套接字释放时关闭 `socket_closed`，并返回取得传输结果的协程。
+pub fn serve_mcp_lan_http_listener(
     listener: TcpListener,
     endpoint: WebuiMcpEndpoint,
     mut retirement: watch::Receiver<()>,
-) -> Result<(), std::io::Error> {
-    // The actual socket address is the sole authority for the LAN listener's HTTP Host.
-    // 实际套接字地址是局域网监听器 HTTP Host 的唯一权威。
-    let address = listener.local_addr()?;
-    axum::serve(
-        listener,
-        mcp_lan_http_router(address, endpoint, retirement.clone()),
-    )
-    .with_graceful_shutdown(async move {
-        let _ = retirement.changed().await;
-    })
-    .await
+    socket_closed: oneshot::Sender<()>,
+) -> impl Future<Output = Result<(), std::io::Error>> + Send {
+    // Couple the socket and release signal even before the serve future is polled.
+    // 在服务协程首次运行前就将套接字与释放信号绑定为同一所有者。
+    let listener = McpLanListener {
+        socket: listener,
+        _socket_closed: socket_closed,
+    };
+    async move {
+        // The actual socket address is the sole authority for the LAN listener's HTTP Host.
+        // 实际套接字地址是局域网监听器 HTTP Host 的唯一权威。
+        let address = axum::serve::Listener::local_addr(&listener)?;
+        axum::serve(
+            listener,
+            mcp_lan_http_router(address, endpoint, retirement.clone()),
+        )
+        .with_graceful_shutdown(async move {
+            let _ = retirement.changed().await;
+        })
+        .await
+    }
 }
 
 /// Builds the LAN router for `address`, `endpoint`, and the listener's `retirement` signal.
@@ -1904,18 +1997,14 @@ fn webui_service_asset_http_response(
     axum_response_from_service_media_response(response)
 }
 
-/// Serves one MCP Streamable HTTP POST; the kernel endpoint authenticates the bearer token.
-/// 提供一次 MCP Streamable HTTP POST；内核端点负责校验 Bearer 令牌。
-///
-/// # Returns
-/// 返回值
-/// `403` for any browser Origin (DNS-rebinding defence), `404` without an endpoint, otherwise the
-/// endpoint's answer.
-/// 带任何浏览器 Origin 时返回 `403`（防御 DNS 重绑定）；没有端点时返回 `404`；否则返回端点应答。
+/// Serves an MCP Streamable HTTP `request` using its `headers` and the listener's `server_state`.
+/// 使用标头 `headers` 和监听器状态 `server_state` 处理 MCP Streamable HTTP 请求 `request`。
+/// Returns an admission or body read error, or the kernel's immediate or streamed HTTP response.
+/// 返回准入或正文读取错误，或内核的即时或流式 HTTP 应答。
 async fn webui_service_mcp_http_handler(
     AxumState(server_state): AxumState<McpHttpState>,
     headers: AxumHeaderMap,
-    body: axum::body::Bytes,
+    request: axum::extract::Request,
 ) -> AxumResponse {
     if headers.contains_key(axum::http::header::ORIGIN) {
         return mcp_plain_text_response(
@@ -1923,19 +2012,10 @@ async fn webui_service_mcp_http_handler(
             "Browser origins cannot call the MCP endpoint.",
         );
     }
-    // A body that finished arriving after an address change may not reach MCP dispatch.
-    // 地址变化后才接收完毕的请求体不得进入 MCP 分发。
-    if server_state
-        .retirement
-        .as_ref()
-        .is_some_and(|retirement| retirement.has_changed().is_err())
-    {
-        return mcp_plain_text_response(
-            AxumStatusCode::SERVICE_UNAVAILABLE,
-            "The MCP LAN listener is no longer active.",
-        );
+    if let Some(response) = server_state.retired_response() {
+        return response;
     }
-    let Some(endpoint) = server_state.endpoint else {
+    let Some(endpoint) = server_state.endpoint.as_ref() else {
         return mcp_plain_text_response(
             AxumStatusCode::NOT_FOUND,
             "The MCP endpoint is not available.",
@@ -1944,7 +2024,32 @@ async fn webui_service_mcp_http_handler(
     let authorization = headers
         .get(axum::http::header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok());
-    match endpoint(authorization, &body) {
+    if let Err(response) = (endpoint.admit)(authorization) {
+        return axum_response_from_service_media_response(response);
+    }
+    // Apply Axum's configured body size limit only after authentication, with a bounded read time.
+    // 鉴权通过后才应用 Axum 配置的正文大小限制，并限制读取时间。
+    let body = match tokio::time::timeout(
+        MCP_REQUEST_BODY_TIMEOUT,
+        axum::body::Bytes::from_request(request, &server_state),
+    )
+    .await
+    {
+        Ok(Ok(body)) => body,
+        Ok(Err(rejection)) => return rejection.into_response(),
+        Err(_) => {
+            return mcp_plain_text_response(
+                AxumStatusCode::REQUEST_TIMEOUT,
+                "Timed out reading the MCP request body.",
+            );
+        }
+    };
+    // A body that finished arriving after an address change may not reach MCP dispatch.
+    // 地址变化后才接收完毕的请求体不得进入 MCP 分发。
+    if let Some(response) = server_state.retired_response() {
+        return response;
+    }
+    match (endpoint.dispatch)(authorization, &body) {
         WebuiMcpDispatch::Ready(response) => axum_response_from_service_media_response(response),
         WebuiMcpDispatch::ToolCall(mut call) => {
             if !mcp_accepts_event_stream(&headers) {
@@ -3683,22 +3788,29 @@ mod tests {
 
     /// Builds a router whose MCP endpoint echoes the authorization header and body length.
     /// 构建一个 MCP 端点回显授权标头与请求体长度的路由。
+    /// Takes no parameters and returns the loopback test router.
+    /// 无参数，返回回环测试路由。
     fn mcp_test_router() -> Router {
+        // Install an endpoint that echoes the authenticated POST for transport assertions.
+        // 安装回显已鉴权 POST 的端点，供传输断言使用。
         let mut router_config = status_test_router_config();
-        router_config.mcp_endpoint = Some(Arc::new(|authorization, body| {
-            WebuiMcpDispatch::Ready(ServiceMediaResponse {
-                status: 200,
-                headers: vec![(
-                    String::from("content-type"),
-                    String::from("application/json"),
-                )],
-                body: serde_json::to_vec(&json!({
-                    "authorization": authorization,
-                    "length": body.len(),
-                }))
-                .expect("echo body"),
-            })
-        }));
+        router_config.mcp_endpoint = Some(WebuiMcpEndpoint::new(
+            |_| Ok(()),
+            |authorization, body| {
+                WebuiMcpDispatch::Ready(ServiceMediaResponse {
+                    status: 200,
+                    headers: vec![(
+                        String::from("content-type"),
+                        String::from("application/json"),
+                    )],
+                    body: serde_json::to_vec(&json!({
+                        "authorization": authorization,
+                        "length": body.len(),
+                    }))
+                    .expect("echo body"),
+                })
+            },
+        ));
         build_webui_service_router(router_config)
     }
 
@@ -3759,6 +3871,58 @@ mod tests {
         assert_eq!(response.status(), AxumStatusCode::NOT_FOUND);
     }
 
+    /// Checks request size and read time after the host admits the POST's headers.
+    /// 检查宿主允许 POST 请求头通过后的正文大小限制和读取时限。
+    /// Takes no parameters and returns unit after both transport rejections are verified.
+    /// 无参数，验证两种传输拒绝后返回单元值。
+    #[tokio::test(start_paused = true)]
+    async fn mcp_route_bounds_admitted_request_bodies() {
+        // Exercise the production body reader with a stalled stream and a complete oversized body.
+        // 用停滞的流和完整的超限正文验证实际正文读取逻辑。
+        let stalled = Body::from_stream(futures_util::stream::pending::<
+            Result<axum::body::Bytes, std::io::Error>,
+        >());
+        // Capture the paused clock to verify that the stalled read reaches its deadline.
+        // 记录暂停的时钟，验证停滞读取达到设定的时限。
+        let started = tokio::time::Instant::now();
+        // Send each bounded read case through the same router used by normal MCP requests.
+        // 将每种限额验证情形通过普通 MCP 请求使用的同一路由发送。
+        for (body, expected) in [
+            (stalled, AxumStatusCode::REQUEST_TIMEOUT),
+            (
+                Body::from(vec![b'x'; WEBUI_SERVICE_MCP_BODY_LIMIT_BYTES + 1]),
+                AxumStatusCode::PAYLOAD_TOO_LARGE,
+            ),
+        ] {
+            // An admitted POST must be rejected by its matching transport limit.
+            // 已准入的 POST 必须由相应的传输限制拒绝。
+            let response = tokio::time::timeout(
+                MCP_REQUEST_BODY_TIMEOUT + Duration::from_secs(1),
+                mcp_test_router().oneshot(
+                    axum::http::Request::post(MCP_SERVICE_HTTP_PATH)
+                        .header("authorization", "Bearer vmcp_test")
+                        .body(body)
+                        .unwrap(),
+                ),
+            )
+            .await
+            .expect("the MCP body reader must enforce its deadline")
+            .unwrap();
+            assert_eq!(response.status(), expected);
+        }
+        assert!(started.elapsed() >= MCP_REQUEST_BODY_TIMEOUT);
+    }
+
+    /// Returns a fixture body that fails the test if the router tries to read it.
+    /// 返回一个正文夹具，路由尝试读取时测试立即失败。
+    fn mcp_unreadable_test_body() -> Body {
+        Body::from_stream(futures_util::stream::poll_fn(
+            |_| -> std::task::Poll<Option<Result<axum::body::Bytes, std::io::Error>>> {
+                panic!("a rejected MCP request must never poll the body")
+            },
+        ))
+    }
+
     /// Checks the LAN router's exact authority, origin policy, and retired state.
     /// 检查局域网路由的精确 authority、来源策略与停用状态。
     /// Takes no parameters and returns unit once request admission assertions pass.
@@ -3771,19 +3935,28 @@ mod tests {
         // Closing the retirement channel disables dispatch for bodies completing afterward.
         // 关闭停用通道后，再完成接收的请求体不能触发分发。
         let (retirement, retired) = watch::channel(());
-        // Model the common dispatcher's bearer decision without accessing any real token.
-        // 使用合成令牌模拟共用分发器的 Bearer 决策，不访问真实令牌。
-        let endpoint: WebuiMcpEndpoint = Arc::new(|authorization, _| {
-            WebuiMcpDispatch::Ready(ServiceMediaResponse {
-                status: if authorization == Some("Bearer vmcp_fixture") {
-                    200
+        // Model the common dispatcher's header check with a fixture token.
+        // 用夹具令牌模拟共用分发器的请求头校验。
+        let endpoint = WebuiMcpEndpoint::new(
+            |authorization| {
+                if authorization == Some("Bearer vmcp_fixture") {
+                    Ok(())
                 } else {
-                    401
-                },
-                headers: Vec::new(),
-                body: Vec::new(),
-            })
-        });
+                    Err(ServiceMediaResponse {
+                        status: 401,
+                        headers: Vec::new(),
+                        body: Vec::new(),
+                    })
+                }
+            },
+            |_, _| {
+                WebuiMcpDispatch::Ready(ServiceMediaResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: Vec::new(),
+                })
+            },
+        );
         // Only the MCP routes are registered on this router.
         // 此路由器只注册 MCP 路径。
         let router = mcp_lan_http_router(address, endpoint, retired);
@@ -3804,6 +3977,13 @@ mod tests {
                 200,
             ),
             (MCP_SERVICE_HTTP_PATH, host.as_str(), None, None, 401),
+            (
+                MCP_SERVICE_HTTP_PATH,
+                host.as_str(),
+                None,
+                Some("Bearer vmcp_invalid"),
+                401,
+            ),
             (
                 MCP_SERVICE_HTTP_PATH,
                 host.as_str(),
@@ -3857,24 +4037,31 @@ mod tests {
             if let Some(token) = token {
                 request = request.header("authorization", token);
             }
+            // Only a request with accepted headers may poll its body.
+            // 只有请求头通过准入的请求才能读取正文。
+            let body = if expected == 200 {
+                Body::from("{}")
+            } else {
+                mcp_unreadable_test_body()
+            };
             // Observe admission through the entire LAN-only router.
             // 通过完整的局域网专用路由观察请求准入。
             let response = router
                 .clone()
-                .oneshot(request.body(Body::from("{}")).unwrap())
+                .oneshot(request.body(body).unwrap())
                 .await
                 .unwrap();
             assert_eq!(response.status().as_u16(), expected, "{uri} {authority}");
         }
         drop(retirement);
-        // Simulate a complete request reaching the router just after listener retirement.
-        // 模拟监听器停用后刚完成接收、进入路由的请求。
+        // A request reaching a retired router must be rejected while its body is still unread.
+        // 已停用路由收到请求时，必须在读取正文前拒绝。
         let response = router
             .oneshot(
                 axum::http::Request::post(MCP_SERVICE_HTTP_PATH)
                     .header("host", host)
                     .header("authorization", "Bearer vmcp_fixture")
-                    .body(Body::from("{}"))
+                    .body(mcp_unreadable_test_body())
                     .unwrap(),
             )
             .await
@@ -3891,17 +4078,22 @@ mod tests {
         let completion = Arc::new(tokio::sync::Notify::new());
         let mut config = status_test_router_config();
         let pending = Arc::clone(&completion);
-        config.mcp_endpoint = Some(Arc::new(move |_, _| {
-            let pending = Arc::clone(&pending);
-            WebuiMcpDispatch::ToolCall(Box::pin(async move {
-                pending.notified().await;
-                ServiceMediaResponse {
-                    status: 200,
-                    headers: vec![],
-                    body: br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#.to_vec(),
-                }
-            }))
-        }));
+        config.mcp_endpoint = Some(WebuiMcpEndpoint::new(
+            |_| Ok(()),
+            move |_, _| {
+                // Give the tool future its own reference to the test's completion signal.
+                // 为工具协程保留测试完成信号的引用。
+                let pending = Arc::clone(&pending);
+                WebuiMcpDispatch::ToolCall(Box::pin(async move {
+                    pending.notified().await;
+                    ServiceMediaResponse {
+                        status: 200,
+                        headers: vec![],
+                        body: br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true}}"#.to_vec(),
+                    }
+                }))
+            },
+        ));
         let response = build_webui_service_router(config)
             .oneshot(
                 axum::http::Request::builder()
