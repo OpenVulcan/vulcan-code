@@ -3,9 +3,9 @@
 
 /// Revision of canonical Provider message positions; advance whenever projection changes existing identities.
 /// 规范 Provider 消息位置的修订号；投影改变既有身份时必须递增。
-/// Revision 2 includes the host continuation after a committed local compaction summary.
-/// 修订 2 包含已提交本地压缩摘要之后的宿主续接消息。
-const PROVIDER_PROJECTION_REVISION: u32 = 2;
+/// Revision 3 groups each API's replay before its interleaved child results.
+/// 修订 3 将每次 API 的回放聚合在穿插的子代理结果之前。
+const PROVIDER_PROJECTION_REVISION: u32 = 3;
 
 /// Identifies the authoritative host generation and its optional committed compaction.
 /// 标识权威宿主代次及其可选已提交压缩。
@@ -97,10 +97,18 @@ mod tests {
         assert_ne!(first.cache_epoch_id(), edited.cache_epoch_id());
         assert_ne!(edited.cache_epoch_id(), rewound.cache_epoch_id());
         assert_ne!(rewound.cache_epoch_id(), literal.cache_epoch_id());
-        // The previous persisted encoding must not retain anchors from the old message layout.
-        // 先前的持久化编码不得保留旧消息布局的锚点。
-        assert_ne!(first.cache_epoch_id(), "v1:1:compaction:9");
-        assert_ne!(rewound.cache_epoch_id(), "v1:2:uncompacted");
+        // Retire both previous layouts so an old positional anchor cannot survive the rebuild.
+        // 退役两种旧布局，防止旧位置锚点在重建后继续使用。
+        for previous_revision in [1, 2] {
+            assert_ne!(
+                first.cache_epoch_id(),
+                format!("v{previous_revision}:1:compaction:9"),
+            );
+            assert_ne!(
+                rewound.cache_epoch_id(),
+                format!("v{previous_revision}:2:uncompacted"),
+            );
+        }
         assert_eq!(first.compaction_id(), Some("9"));
         assert_eq!(rewound.compaction_id(), None);
         assert!(VmmContextEpoch::new(1, Some(" ".to_owned())).is_err());
