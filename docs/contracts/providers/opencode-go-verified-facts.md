@@ -244,3 +244,17 @@ OAuth 测试保留双端点读取及余额失败时整体失败的行为。
 - `longcat-2.5` 使用 `thinking.type` 开关。实测 `disabled` 清除思考输出，`enabled` 返回思考内容。`hy4-flash` 通过显式 `reasoning_effort` 验证 `none` 与 `high`。`qwen4-max` 通过 Messages 验证关闭思考、adaptive thinking 和 `output_config.effort`。Go 目录只确认 `step-5` 支持思考，非法强度标签也返回成功，因此仅声明常开。
 - `step-5` SSE 在正文及结束原因帧中可先报告零用量，随后在 `choices: []` 帧报告最终计数。该模型的流式用量按快照读取，非流式复用原有 JSON 用量配置。回归样本验证末尾实际计数可以覆盖中途零值。
 - 实时目录已移除 `beam-free`、`crouton-alpha-free`、`glm-5.2`、`kimi-k2.7-code`、`longcat-2.0`、`step-5-preview`。Vulcan Code 同步移除这六条套餐模型规则。官方另列出 [Beam Contributor 的工作区隐私设置与地区要求](https://opencode.ai/docs/console/go/#enable-restricted-models)。
+
+## 2026-12-11 目录与上限同步
+
+公开 Go 目录和 OpenCode `dev` 的固定快照均有 31 个对话模型。清单新增两款限时免费模型，并从 Go 目录、精确规则和温度参数的适用范围移除 `hy3` 和 `hy4-preview`。两款新模型均走现有 Go Responses 入口，容量、思考档位及结构化输出来自上游声明。[实时模型目录](https://opencode.ai/inference/go/v1/models) · [官方模型快照](https://github.com/anomalyco/opencode/blob/432d34dd2b737f5e37ef7abe3cac596a0a52b8fc/packages/core/src/models-dev/snapshot.txt) · [免费额度与地区](https://opencode.ai/docs/console/go/#usage-limits)
+
+| 新增模型 ID | Vulcan Go 输入 | 上下文 / 输出上限 | 思考档位 |
+| --- | --- | ---: | --- |
+| `muse-ember-1.1-free` | 文本、图片、PDF | 1048576 / 270000 | minimal / low / medium / high / xhigh / max |
+| `subq-savant-1.4-free` | 文本、图片、PDF | 4194304 / 4194304 | low / high / max |
+
+- Muse Ember 的核心条目记录目录公布的视频模态。Go Responses 规则按实际编码器将输入资源限定为图片和文件。两款新模型分别使用上游公布的图片 MIME 类型，文件接受 `application/pdf`。
+- Go 路线把 GPT-5.6 Luna 和 GPT-6 Luna 的输入预算上限同步为 922000，Hy4 同步为 983040。Kimi K3 和 Kimi K3.1 Pro 的输出上限为 1048576，MiniMax M3.1 Flash 为 524288。Grok 4.7 仅公布图片作为非文本输入。
+- Gemini 4 Argon 继续用已验证的 GenerateContent。官方推荐的 Interactions 在 Vulcan 当前的编码器只接受内联附件，切换会收窄附件来源。Step 5 继续采用已有实测确认的常开模式，公开目录中的可选档位与客户端快照不同。Qwen 已核实的原厂输入上限优先于 Go 只公布的总上下文窗口。
+- 本轮证据覆盖目录和客户端协议声明。两款新增模型的实际生成、档位效果与账号地区可用性以服务端响应为准。

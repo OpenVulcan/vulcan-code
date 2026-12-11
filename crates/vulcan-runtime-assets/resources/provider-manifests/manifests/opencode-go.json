@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "opencode-go",
-  "revision": 18,
-  "published_at": "2026-12-04T13:37:05Z",
+  "revision": 19,
+  "published_at": "2026-12-11T10:59:52Z",
   "engine_contract": {
     "minimum_manifest_engine": 1,
     "required_protocol_profiles": [
@@ -110,14 +110,6 @@
             "display_name": "Grok 4.7"
           },
           {
-            "model_id": "hy3",
-            "display_name": "Hy3"
-          },
-          {
-            "model_id": "hy4-preview",
-            "display_name": "Hy4 preview"
-          },
-          {
             "model_id": "kimi-k3",
             "display_name": "Kimi K3"
           },
@@ -200,6 +192,14 @@
           {
             "model_id": "step-5",
             "display_name": "Step 5"
+          },
+          {
+            "model_id": "muse-ember-1.1-free",
+            "display_name": "Muse Ember 1.1 Free"
+          },
+          {
+            "model_id": "subq-savant-1.4-free",
+            "display_name": "SubQ Savant 1.4 Free"
           }
         ]
       },
@@ -314,12 +314,11 @@
             "glm-5.3",
             "glm-5.3-flash",
             "grok-4.7",
-            "hy3",
-            "hy4-preview",
             "mimo-v2.6-flash",
             "mimo-v2.6-pro",
             "minimax-m3",
             "minimax-m3.1-flash",
+            "muse-ember-1.1-free",
             "muse-spark-1.2-contributor",
             "muse-spark-1.3-contributor",
             "qwen3.7-plus",
@@ -328,7 +327,7 @@
           ],
           "dependent_required": [],
           "conflicts": [],
-          "evidence_revision": "opencode.v2.4617210822.2026-10-17"
+          "evidence_revision": "opencode-go.live-catalog.2026-12-11"
         }
       ],
       "evidence_revision": "opencode.v2.4617210822.2026-10-17"
@@ -526,7 +525,8 @@
       "selected_protocol": "openai-responses.v1",
       "capabilities": {
         "input_resources": ["image", "file"],
-        "evidence_revision": "opencode.v2.4617210822.2026-10-17"
+        "context_limit": 922000,
+        "evidence_revision": "opencode-go.live-catalog.2026-12-11"
       },
       "request_profile_refs": [],
       "protocol_capabilities": {
@@ -556,7 +556,8 @@
       "selected_protocol": "openai-responses.v1",
       "capabilities": {
         "input_resources": ["image", "file"],
-        "evidence_revision": "opencode.v2.4617210822.2026-10-17"
+        "context_limit": 922000,
+        "evidence_revision": "opencode-go.live-catalog.2026-12-11"
       },
       "request_profile_refs": [],
       "protocol_capabilities": {
@@ -585,77 +586,17 @@
       ],
       "selected_protocol": "openai-responses.v1",
       "capabilities": {
+        "input_resources": ["image"],
         "reasoning_control": "effort_selection",
         "reasoning_efforts": ["low", "medium", "high", "xhigh"],
         "output_limit": 500000,
-        "evidence_revision": "opencode.v2.4617210822.2026-10-17"
+        "evidence_revision": "opencode-go.live-catalog.2026-12-11"
       },
       "request_profile_refs": [],
       "protocol_capabilities": {
         "openai-responses.v1": {
           "structured_output": "json_schema",
           "evidence_revision": "opencode-go.live-catalog.2026-10-31"
-        }
-      }
-    },
-    {
-      "rule_id": "hy3",
-      "display_name": "Hy3",
-      "scope": {
-        "service_entry_ids": [
-          "go-api"
-        ],
-        "credential_profile_ids": []
-      },
-      "matcher": {
-        "kind": "exact",
-        "value": "hy3"
-      },
-      "core_model_ref": "hy3",
-      "supported_protocols": [
-        "openai-chat-completions.v1"
-      ],
-      "selected_protocol": "openai-chat-completions.v1",
-      "capabilities": {
-        "evidence_revision": "opencode.v2.4617210822.2026-10-17"
-      },
-      "request_profile_refs": [],
-      "protocol_capabilities": {
-        "openai-chat-completions.v1": {
-          "structured_output": "json_schema",
-          "evidence_revision": "opencode-go.structured-output-probe.2026-11-07"
-        }
-      }
-    },
-    {
-      "rule_id": "hy4-preview",
-      "display_name": "Hy4 preview",
-      "scope": {
-        "service_entry_ids": [
-          "go-api"
-        ],
-        "credential_profile_ids": []
-      },
-      "matcher": {
-        "kind": "exact",
-        "value": "hy4-preview"
-      },
-      "core_model_ref": "hy4-preview",
-      "supported_protocols": [
-        "openai-chat-completions.v1"
-      ],
-      "selected_protocol": "openai-chat-completions.v1",
-      "capabilities": {
-        "reasoning_control": "effort_selection",
-        "context_limit": 1024000,
-        "output_limit": 64000,
-        "evidence_revision": "opencode.v2.4617210822.2026-10-17"
-      },
-      "request_profile_refs": [],
-      "protocol_capabilities": {
-        "openai-chat-completions.v1": {
-          "structured_output": "json_schema",
-          "evidence_revision": "opencode-go.structured-output-probe.2026-11-07"
         }
       }
     },
@@ -679,8 +620,8 @@
       "selected_protocol": "openai-chat-completions.v1",
       "capabilities": {
         "reasoning_efforts": ["max"],
-        "output_limit": 131072,
-        "evidence_revision": "opencode.v2.4617210822.2026-10-17"
+        "output_limit": 1048576,
+        "evidence_revision": "opencode-go.live-catalog.2026-12-11"
       },
       "request_profile_refs": [],
       "protocol_capabilities": {
@@ -711,8 +652,8 @@
       "capabilities": {
         "input_resources": ["image", "video"],
         "context_limit": 1048576,
-        "output_limit": 131072,
-        "evidence_revision": "opencode-go.live-catalog.2026-10-31"
+        "output_limit": 1048576,
+        "evidence_revision": "opencode-go.live-catalog.2026-12-11"
       },
       "request_profile_refs": [],
       "protocol_capabilities": {
@@ -835,8 +776,8 @@
       ],
       "selected_protocol": "openai-chat-completions.v1",
       "capabilities": {
-        "output_limit": 512000,
-        "evidence_revision": "opencode-go.live-catalog.2026-10-31"
+        "output_limit": 524288,
+        "evidence_revision": "opencode-go.live-catalog.2026-12-11"
       },
       "request_profile_refs": [],
       "protocol_capabilities": {
@@ -1057,9 +998,9 @@
       "selected_protocol": "openai-chat-completions.v1",
       "capabilities": {
         "reasoning_control": "effort_selection",
-        "context_limit": 1048576,
+        "context_limit": 983040,
         "output_limit": 65536,
-        "evidence_revision": "opencode-go.live-catalog.2026-11-07"
+        "evidence_revision": "opencode-go.live-catalog.2026-12-11"
       },
       "request_profile_refs": [],
       "protocol_capabilities": {
@@ -1316,6 +1257,67 @@
         "opencode-go.chat.body.v1",
         "opencode-go.chat.sse.cumulative.v1"
       ]
+    },
+    {
+      "rule_id": "muse-ember-1.1-free",
+      "display_name": "Muse Ember 1.1 Free",
+      "scope": {
+        "service_entry_ids": ["go-api"]
+      },
+      "matcher": {
+        "kind": "exact",
+        "value": "muse-ember-1.1-free"
+      },
+      "core_model_ref": "muse-ember-1.1",
+      "supported_protocols": ["openai-responses.v1"],
+      "selected_protocol": "openai-responses.v1",
+      "input_resource_constraints": [
+        {
+          "resource_kind": "image",
+          "accepted_mime_types": ["image/jpeg", "image/png", "image/gif", "image/webp"]
+        },
+        {
+          "resource_kind": "file",
+          "accepted_mime_types": ["application/pdf"]
+        }
+      ],
+      "protocol_capabilities": {
+        "openai-responses.v1": {
+          "input_resources": ["image", "file"],
+          "structured_output": "json_schema",
+          "evidence_revision": "opencode-go.live-catalog.2026-12-11"
+        }
+      }
+    },
+    {
+      "rule_id": "subq-savant-1.4-free",
+      "display_name": "SubQ Savant 1.4 Free",
+      "scope": {
+        "service_entry_ids": ["go-api"]
+      },
+      "matcher": {
+        "kind": "exact",
+        "value": "subq-savant-1.4-free"
+      },
+      "core_model_ref": "subq-savant-1.4",
+      "supported_protocols": ["openai-responses.v1"],
+      "selected_protocol": "openai-responses.v1",
+      "input_resource_constraints": [
+        {
+          "resource_kind": "image",
+          "accepted_mime_types": ["image/png", "image/jpeg", "image/webp"]
+        },
+        {
+          "resource_kind": "file",
+          "accepted_mime_types": ["application/pdf"]
+        }
+      ],
+      "protocol_capabilities": {
+        "openai-responses.v1": {
+          "structured_output": "json_schema",
+          "evidence_revision": "opencode-go.live-catalog.2026-12-11"
+        }
+      }
     }
   ],
   "usage_profiles": [
@@ -1749,8 +1751,16 @@
       {
         "url": "builtin:opencode-go.live-catalog.2026-12-04",
         "note": "The authenticated Go catalog contains 31 text chat models. Seven new exact IDs were called successfully. LongCat uses the thinking switch; Hy4 Flash accepts off and high; MiniMax M4 ignores both JSON formats. Step 5 streams provisional usage before reporting the total. The selected Messages route for Qwen4 Max accepts adaptive thinking and explicit disabled thinking."
+      },
+      {
+        "url": "https://github.com/anomalyco/opencode/blob/432d34dd2b737f5e37ef7abe3cac596a0a52b8fc/packages/core/src/models-dev/snapshot.txt",
+        "note": "OpenCode's December 11 snapshot confirms the new free model identities and Responses protocol. It marks hy3 and hy4-preview deprecated."
+      },
+      {
+        "url": "builtin:opencode-go.live-catalog.2026-12-11",
+        "note": "The public Go models endpoint and the pinned OpenCode snapshot agree on the 31 active chat models, Responses routes, and the published limits and input changes applied here. Muse Ember's published video input is excluded from the Responses route because the encoder carries only images and files."
       }
     ],
-    "verified_at": "2026-12-04T13:35:57Z"
+    "verified_at": "2026-12-11T10:57:42Z"
   }
 }

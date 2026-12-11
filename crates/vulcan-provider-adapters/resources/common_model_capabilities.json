@@ -2870,6 +2870,34 @@
       ]
     },
     {
+      "key": "muse-ember-1.1",
+      "aliases": [
+        "meta/muse-ember-1.1",
+        "muse-ember-1.1-free"
+      ],
+      "context_window": 1048576,
+      "input_modalities": [
+        "file",
+        "image",
+        "text",
+        "video"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 270000,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "minimal",
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
       "key": "muse-spark-1.1",
       "aliases": [
         "meta/muse-spark-1.1",
@@ -3628,6 +3656,30 @@
         "low",
         "medium",
         "high"
+      ]
+    },
+    {
+      "key": "subq-savant-1.4",
+      "aliases": [
+        "subq-savant-1.4-free",
+        "subquadratic/subq-savant-1.4"
+      ],
+      "context_window": 4194304,
+      "input_modalities": [
+        "file",
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 4194304,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "high",
+        "max"
       ]
     },
     {

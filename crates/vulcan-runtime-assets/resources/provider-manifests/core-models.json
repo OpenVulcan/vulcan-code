@@ -1,7 +1,7 @@
 {
   "schema_version": "vulcan.core-models.v1",
-  "revision": 14,
-  "published_at": "2026-12-06T12:58:13Z",
+  "revision": 15,
+  "published_at": "2026-12-11T10:59:52Z",
   "models": [
     {
       "model_id": "beam-free",
@@ -3327,6 +3327,42 @@
       },
       "verification": "verified",
       "provenance_ref": "https://go.open-design.ai/models/muse-ember-1-0/"
+    },
+    {
+      "model_id": "muse-ember-1.1",
+      "display_name": "Muse Ember 1.1",
+      "vendor": "meta",
+      "aliases": ["meta/muse-ember-1.1", "muse-ember-1.1-free"],
+      "capabilities": {
+        "operations": ["conversation_respond"],
+        "input_resources": ["image", "video", "file"],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": ["minimal", "low", "medium", "high", "xhigh", "max"],
+        "context_limit": 1048576,
+        "output_limit": 270000
+      },
+      "verification": "verified",
+      "provenance_ref": "builtin:opencode-go.live-catalog.2026-12-11"
+    },
+    {
+      "model_id": "subq-savant-1.4",
+      "display_name": "SubQ Savant 1.4",
+      "vendor": "subquadratic",
+      "aliases": ["subquadratic/subq-savant-1.4", "subq-savant-1.4-free"],
+      "capabilities": {
+        "operations": ["conversation_respond"],
+        "input_resources": ["image", "file"],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": ["low", "high", "max"],
+        "context_limit": 4194304,
+        "output_limit": 4194304
+      },
+      "verification": "verified",
+      "provenance_ref": "builtin:opencode-go.live-catalog.2026-12-11"
     }
   ],
   "provenance": {
@@ -3464,6 +3500,10 @@
       {
         "url": "https://opencode.ai/inference/go/v1/models",
         "note": "Authenticated OpenCode Go model capabilities, canonical identities, and published capacities."
+      },
+      {
+        "url": "builtin:opencode-go.live-catalog.2026-12-11",
+        "note": "The public Go models endpoint publishes the canonical IDs, modalities, reasoning efforts and token limits of Muse Ember 1.1 and SubQ Savant 1.4. Go protocol constraints are declared in its manifest."
       }
     ]
   }
