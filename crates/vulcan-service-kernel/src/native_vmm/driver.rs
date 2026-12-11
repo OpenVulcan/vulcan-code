@@ -39,10 +39,10 @@ use vulcan_memorymesh_core::{
     CoreError, EffectDeadlineClass, EffectFailure, EffectFailureKind, EffectRequest, EffectResult,
     EmbeddingBatchResult, EmbeddingDropReason, EmbeddingDroppedInput, EmbeddingPurpose, ErrorCode,
     ErrorStage, FailureClass, HostEffect, HostEffectResult, InMemoryStorage, LlmEffect, LlmPurpose,
-    MemoryAccessClass, MemoryMeshCore, MemoryPolicy, MemoryState, MutationBatch, MutationOutcome,
-    PhysicalCandidate, PhysicalCandidateChannel, PhysicalCandidateScore, RawScoreKind,
-    RerankEffect, RerankEntry, ScoreDirection, StoragePort, StorageQuery, StorageQueryResult,
-    StorageSnapshot, VectorSpaceId, test_pii_rule,
+    MemoryAccessClass, MemoryMeshCore, MemoryPolicy, MemoryRecord, MemoryState, MutationBatch,
+    MutationOutcome, PhysicalCandidate, PhysicalCandidateChannel, PhysicalCandidateScore,
+    RawScoreKind, RerankEffect, RerankEntry, ScoreDirection, StoragePort, StorageQuery,
+    StorageQueryResult, StorageSnapshot, VectorSpaceId, test_pii_rule,
 };
 use vulcan_service_api::{
     VmmNativeNoiseTestResult, VmmNativePiiFormulaMatchSummary, VmmNativePiiFormulaTestResult,
@@ -52,8 +52,8 @@ use vulcan_service_api::{
 };
 use vulcan_workspace_store::vmm_data_plane::{
     NativeVmmCoreMutation, VMM_CORE_MUTATION_COMMITTED, VMM_CORE_MUTATION_COMPLETED,
-    VMM_CORE_MUTATION_PREPARED, VmmDataPlaneHandle, VmmLexicalDocument, VmmVectorCandidate,
-    VmmVectorRecord, VmmVectorSearchFilter,
+    VMM_CORE_MUTATION_PREPARED, VmmDataPlaneHandle, VmmLexicalDocument, VmmVectorRecord,
+    VmmVectorSearchFilter,
 };
 
 /// Stable registration identity for the process-local native VMM capability.
@@ -1673,7 +1673,7 @@ impl NativeVmmHostDriver {
     {
         // Vector-space metadata is durable before the journal so recovery never depends on process-local fingerprints.
         // 向量空间元数据先于账本耐久化，确保恢复过程不依赖进程内指纹。
-        self.ensure_vector_spaces(after)
+        self.ensure_vector_spaces(before, after)
             .await
             .map_err(|error| error.to_string())?;
         // mutation records both sides before any vector write so restart recovery always moves forward deterministically.
@@ -1746,7 +1746,7 @@ impl NativeVmmHostDriver {
         let staged = InMemoryStorage::from_snapshot(after.clone())
             .map_err(|error| format!("Invalid native VMM recovery snapshot: {error}"))?;
         if mutation.state == VMM_CORE_MUTATION_PREPARED {
-            self.persist_vectors(&after)
+            self.persist_vectors(&before, &after)
                 .await
                 .map_err(|error| error.to_string())?;
             let relational =
@@ -2724,28 +2724,35 @@ impl NativeVmmHostDriver {
             candidate_scope_ids: view.candidate_scope_ids,
             origin_session_source_id: view.origin_session_source_id.map(str::to_owned),
         };
-        let mut best = BTreeMap::<String, (f64, Vec<f32>)>::new();
+        // Keep only the best exact score per memory across the independent query vectors.
+        // 对各个独立查询向量的结果，每条记忆仅保留最高精确分数。
+        let mut best = BTreeMap::<String, f64>::new();
         for query_vector in view.query_embeddings {
             let normalized = normalize_vector(query_vector)?;
-            let rows = self
+            let candidates = self
                 .data_plane
-                .search_vectors(&binding, normalized, &filter)
+                .search_vector_scores(&binding, normalized, query_vector, &filter)
                 .await
                 .map_err(storage_backend_error)?;
-            retain_best_cosines(&mut best, query_vector, rows)?;
+            for candidate in candidates {
+                let score = f64::from_bits(candidate.cosine_bits);
+                let previous = best.entry(candidate.id).or_insert(score);
+                if score > *previous {
+                    *previous = score;
+                }
+            }
         }
         let mut ranked = best.into_iter().collect::<Vec<_>>();
         ranked.sort_by(|left, right| {
             right
                 .1
-                .0
-                .total_cmp(&left.1.0)
+                .total_cmp(&left.1)
                 .then_with(|| left.0.cmp(&right.0))
         });
         let candidates = ranked
             .into_iter()
             .enumerate()
-            .map(|(rank, (memory_id, (score, _)))| {
+            .map(|(rank, (memory_id, score))| {
                 let physical_rank = u32::try_from(rank).map_err(|error| {
                     core_effect_error(format!("vector physical rank overflow: {error}"))
                 })?;
@@ -2848,10 +2855,16 @@ impl NativeVmmHostDriver {
         Ok(HostEffectResult::StorageMutation(outcome))
     }
 
-    /// Upserts every vector referenced by the staged authoritative snapshot.
-    /// 写入暂存权威快照引用的每个向量。
-    async fn persist_vectors(&self, snapshot: &StorageSnapshot) -> Result<(), CoreError> {
-        let grouped = vector_records(snapshot)?;
+    /// Upserts the physical rows changed between the durable `before` and `after` snapshots.
+    /// 写入耐久的操作前后快照之间发生变化的物理行。
+    /// Returns after every changed row is durably merged or reports an exact validation/storage error.
+    /// 所有变化行耐久合并后返回，或报告准确的校验或存储错误。
+    async fn persist_vectors(
+        &self,
+        before: &StorageSnapshot,
+        after: &StorageSnapshot,
+    ) -> Result<(), CoreError> {
+        let grouped = changed_vector_records(before, after)?;
         for ((space_id, dimension), records) in grouped {
             let fingerprint_json = self.vector_space_fingerprint(space_id.as_str()).await?;
             let binding = self
@@ -2867,13 +2880,13 @@ impl NativeVmmHostDriver {
         Ok(())
     }
 
-    /// Durably binds every vector-bearing logical space before a recoverable mutation is prepared.
-    /// 在准备可恢复变更前，为每个包含向量的逻辑空间建立耐久绑定。
+    /// Durably binds the spaces needed by changed vectors before a recoverable mutation is prepared.
+    /// 在准备可恢复变更前，为变化向量所需的空间建立耐久绑定。
     ///
     /// # Parameters
     /// 参数
-    /// `snapshot` is the exact validated after-state whose vectors may be persisted during recovery.
-    /// `snapshot` 是准确且已校验的操作后状态，其向量可能在恢复期间持久化。
+    /// `before` and `after` are the exact snapshots that the journal will use for recovery.
+    /// `before` 和 `after` 是恢复账本使用的准确操作前后快照。
     ///
     /// # Returns
     /// 返回值
@@ -2883,8 +2896,12 @@ impl NativeVmmHostDriver {
     /// # Errors
     /// Returns an exact fingerprint, schema, dimension, or controller error.
     /// 返回准确的指纹、结构、维度或控制器错误。
-    async fn ensure_vector_spaces(&self, snapshot: &StorageSnapshot) -> Result<(), CoreError> {
-        let grouped = vector_records(snapshot)?;
+    async fn ensure_vector_spaces(
+        &self,
+        before: &StorageSnapshot,
+        after: &StorageSnapshot,
+    ) -> Result<(), CoreError> {
+        let grouped = changed_vector_records(before, after)?;
         for ((space_id, dimension), _) in grouped {
             let fingerprint_json = self.vector_space_fingerprint(space_id.as_str()).await?;
             self.data_plane
@@ -4314,19 +4331,22 @@ fn embedding_drop_reason(reason_code: &str) -> Result<EmbeddingDropReason, CoreE
     }
 }
 
-/// Builds dimension-grouped LanceDB records from the complete staged snapshot.
-/// 从完整暂存快照构造按维度分组的 LanceDB 记录。
-fn vector_records(
-    snapshot: &StorageSnapshot,
+/// Compares `before` and `after` and returns normalized writes grouped by logical space and dimension.
+/// 比较操作前后快照，返回按逻辑空间和维度分组的归一化写入行。
+/// Deriving writes from the journal snapshots makes partial attempts replay the same IDs and values.
+/// 从账本快照推导写入集合，使部分写入后的重放仍采用同一组标识和值。
+fn changed_vector_records(
+    before: &StorageSnapshot,
+    after: &StorageSnapshot,
 ) -> Result<BTreeMap<(String, u32), Vec<VmmVectorRecord>>, CoreError> {
+    // The previous committed projection includes vectors owned by recoverable trash.
+    // 上次已提交的投影也包括由可恢复回收站持有的向量。
+    let previous: BTreeMap<_, _> = snapshot_memories(before)
+        .map(|memory| (&memory.id, memory))
+        .collect();
     let mut grouped = BTreeMap::<(String, u32), Vec<VmmVectorRecord>>::new();
-    let mut dimensions = BTreeMap::<String, u32>::new();
-    for memory in snapshot.dataset.memories.iter().chain(
-        snapshot
-            .retention_trash_batches
-            .iter()
-            .flat_map(|batch| batch.dataset.memories.iter()),
-    ) {
+    let mut dimensions = BTreeMap::<&str, u32>::new();
+    for memory in snapshot_memories(after) {
         let (Some(space_id), Some(embedding)) =
             (memory.vector_space_id.as_ref(), memory.embedding.as_ref())
         else {
@@ -4337,12 +4357,22 @@ fn vector_records(
         })?;
         if dimension == 0
             || dimensions
-                .insert(space_id.as_str().to_owned(), dimension)
+                .insert(space_id.as_str(), dimension)
                 .is_some_and(|existing| existing != dimension)
         {
             return Err(storage_backend_error(
                 "native VMM vector space contains inconsistent dimensions",
             ));
+        }
+        // Every persisted value participates in the comparison. Text and lifecycle edits live in SQLite.
+        // 比较涵盖持久化向量行的所有值。文本和生命周期变更归 SQLite 管理。
+        if previous.get(&memory.id).is_some_and(|old| {
+            old.vector_space_id.as_ref() == Some(space_id)
+                && old.embedding.as_ref() == Some(embedding)
+                && old.has_same_access_identity(memory)
+                && old.origin_session_source_id == memory.origin_session_source_id
+        }) {
+            continue;
         }
         grouped
             .entry((space_id.as_str().to_owned(), dimension))
@@ -4368,19 +4398,21 @@ fn vector_records(
     Ok(grouped)
 }
 
+/// Iterates both active and recoverable memory records in the exact `snapshot`.
+/// 遍历准确快照中的活动和可恢复记忆记录。
+fn snapshot_memories(snapshot: &StorageSnapshot) -> impl Iterator<Item = &MemoryRecord> {
+    snapshot.dataset.memories.iter().chain(
+        snapshot
+            .retention_trash_batches
+            .iter()
+            .flat_map(|batch| batch.dataset.memories.iter()),
+    )
+}
+
 /// Returns every durable vector reference as an exact logical-space and memory tuple.
 /// 将每个持久向量引用返回为精确逻辑空间与记忆元组。
 fn snapshot_vector_keys(snapshot: &StorageSnapshot) -> BTreeSet<(String, String)> {
-    snapshot
-        .dataset
-        .memories
-        .iter()
-        .chain(
-            snapshot
-                .retention_trash_batches
-                .iter()
-                .flat_map(|batch| batch.dataset.memories.iter()),
-        )
+    snapshot_memories(snapshot)
         .filter_map(|memory| {
             memory.vector_space_id.as_ref().and_then(|space_id| {
                 memory
@@ -4390,25 +4422,6 @@ fn snapshot_vector_keys(snapshot: &StorageSnapshot) -> BTreeSet<(String, String)
             })
         })
         .collect()
-}
-
-/// Retains one exact maximum cosine score for every candidate identity.
-/// 为每个候选标识保留一个精确最大余弦分数。
-fn retain_best_cosines(
-    best: &mut BTreeMap<String, (f64, Vec<f32>)>,
-    query: &[f32],
-    candidates: Vec<VmmVectorCandidate>,
-) -> Result<(), CoreError> {
-    for candidate in candidates {
-        let score = cosine_similarity(query, &candidate.vector)?;
-        let current = best
-            .entry(candidate.memory_id)
-            .or_insert((score, candidate.vector));
-        if score > current.0 {
-            current.0 = score;
-        }
-    }
-    Ok(())
 }
 
 /// Produces a finite unit vector without accepting zero-magnitude input.
@@ -4432,8 +4445,11 @@ fn normalize_vector(vector: &[f32]) -> Result<Vec<f32>, CoreError> {
         .collect())
 }
 
-/// Computes exact cosine similarity in binary64 accumulation.
-/// 使用 binary64 累加计算精确余弦相似度。
+/// Computes the previous host-side score for `left` and `right` in recall parity tests.
+/// 在召回一致性测试中，计算两组坐标原先由宿主计算的精确分数。
+/// Returns their exact binary64 cosine or rejects malformed vectors.
+/// 返回精确的 binary64 余弦分数，或拒绝格式错误的向量。
+#[cfg(test)]
 fn cosine_similarity(left: &[f32], right: &[f32]) -> Result<f64, CoreError> {
     if left.len() != right.len() || left.is_empty() {
         return Err(storage_backend_error(

@@ -42,8 +42,9 @@ use arrow_ipc::reader::StreamReader;
 use arrow_ipc::writer::StreamWriter;
 use arrow_schema::{DataType, Field, Schema, SchemaRef};
 use futures::TryStreamExt;
+use lancedb::arrow::SendableRecordBatchStream;
 use lancedb::database::CreateTableMode;
-use lancedb::query::{ExecutableQuery, QueryBase};
+use lancedb::query::{ExecutableQuery, QueryBase, QueryExecutionOptions};
 use lancedb::table::AddDataMode;
 use lancedb::table::optimize::{CompactionOptions, OptimizeAction};
 use lancedb::{Connection, Table};
@@ -58,12 +59,16 @@ use crate::error::{EngineResult, LanceDbEngineError};
 use crate::storage_format::{blob_v2_refusal_reason, verify_table_format};
 use crate::types::{
     LanceDbColumnDef, LanceDbColumnType, LanceDbCompactTableInput, LanceDbCompactTableResult,
-    LanceDbCompactionMetrics, LanceDbCompactionOptions, LanceDbCreateTableInput,
-    LanceDbCreateTableResult, LanceDbDeleteInput, LanceDbDeleteResult, LanceDbDistanceMetric,
-    LanceDbDropTableInput, LanceDbDropTableResult, LanceDbFragmentSummary, LanceDbInputFormat,
-    LanceDbOutputFormat, LanceDbSearchInput, LanceDbSearchResult, LanceDbTableStatisticsInput,
-    LanceDbTableStatisticsResult, LanceDbUpsertInput, LanceDbUpsertResult,
+    LanceDbCompactionMetrics, LanceDbCompactionOptions, LanceDbCosineCandidate,
+    LanceDbCreateTableInput, LanceDbCreateTableResult, LanceDbDeleteInput, LanceDbDeleteResult,
+    LanceDbDistanceMetric, LanceDbDropTableInput, LanceDbDropTableResult, LanceDbFragmentSummary,
+    LanceDbInputFormat, LanceDbOutputFormat, LanceDbSearchInput, LanceDbSearchResult,
+    LanceDbTableStatisticsInput, LanceDbTableStatisticsResult, LanceDbUpsertInput,
+    LanceDbUpsertResult,
 };
+
+#[path = "vector_scoring.rs"]
+mod vector_scoring;
 
 /// Largest worker-thread count a compaction request may ask for.
 /// 整理请求可要求的最大工作线程数。
@@ -133,6 +138,23 @@ struct TableCompactionGuard {
     /// Shared barrier compatible with snapshot readers, exclusive with writers.
     /// 与快照读取兼容、与写入互斥的共享屏障。
     _mutation_barrier: OwnedRwLockReadGuard<()>,
+}
+
+/// Owns one nearest-neighbour stream and its table and request guards through the final batch.
+/// 持有最近邻检索流及其表和请求守卫，直至读取完最后一批。
+struct VectorSearchStream {
+    /// Query rows in Arrow batches.
+    /// 分为 Arrow 批次的查询行。
+    batches: SendableRecordBatchStream,
+    /// Exact projection for callers that encode the complete result.
+    /// 供完整结果编码调用方使用的精确投影。
+    schema: SchemaRef,
+    /// Keeps the table available while it is streamed.
+    /// 保证表在流式读取期间可用。
+    _table_guard: OwnedRwLockReadGuard<()>,
+    /// Counts the stream against the engine's in-flight request limit.
+    /// 将该检索流计入引擎的在途请求上限。
+    _concurrency_permit: OwnedSemaphorePermit,
 }
 
 impl TableAccessCoordinator {
@@ -459,6 +481,86 @@ impl LanceDbEngine {
         input: LanceDbSearchInput,
         metric: LanceDbDistanceMetric,
     ) -> EngineResult<LanceDbSearchResult> {
+        // Complete the read before encoding so the table guard covers only database access.
+        // 在编码前完成读取，使表守卫只覆盖数据库访问。
+        let (batches, schema) = {
+            let mut stream = self
+                .open_vector_search(&input, metric, QueryExecutionOptions::default())
+                .await?;
+            let batches: Vec<RecordBatch> = (&mut stream.batches)
+                .try_collect()
+                .await
+                .map_err(map_lancedb_error)?;
+            (batches, stream.schema)
+        };
+        let rows = count_rows(&batches);
+        let output_format = normalize_output_format(input.output_format);
+        let data = tokio::task::spawn_blocking(move || match output_format {
+            LanceDbOutputFormat::JsonRows => encode_batches_as_json(&schema, &batches),
+            LanceDbOutputFormat::Unspecified | LanceDbOutputFormat::ArrowIpc => {
+                encode_batches_as_arrow_ipc(&schema, &batches)
+            }
+        })
+        .await
+        .map_err(|error| {
+            LanceDbEngineError::internal(format!("encoding task panicked: {error}"))
+        })??;
+
+        Ok(LanceDbSearchResult {
+            message: "search completed".to_string(),
+            format: output_format,
+            rows,
+            data,
+        })
+    }
+
+    /// Scores the L2 candidates from `input` against `score_vector` in batches of at most `batch_rows`.
+    /// 将 `input` 的 L2 候选按至多 `batch_rows` 行分批，用 `score_vector` 精确评分。
+    /// Returns IDs and exact scores, or reports a query, projection or scoring error.
+    /// 返回标识及精确分数，或报告检索、投影或评分错误。
+    pub async fn vector_cosine_candidates(
+        &self,
+        input: &LanceDbSearchInput,
+        score_vector: &[f32],
+        batch_rows: u32,
+    ) -> EngineResult<Vec<LanceDbCosineCandidate>> {
+        if batch_rows == 0
+            || input.vector_column.trim().is_empty()
+            || score_vector.len() != input.vector.len()
+        {
+            return Err(LanceDbEngineError::invalid_argument(
+                "cosine candidate batch size, vector column and scoring dimensions must be valid",
+            ));
+        }
+        let mut options = QueryExecutionOptions::default();
+        options.max_batch_length = batch_rows;
+        let mut stream = self
+            .open_vector_search(input, LanceDbDistanceMetric::Euclidean, options)
+            .await?;
+        // Full vectors are released with each Arrow batch. Only compact scores survive the read.
+        // 完整向量随每个 Arrow 批次释放，读取过程仅保留紧凑分数。
+        let mut candidates = Vec::new();
+        while let Some(batch) = stream.batches.try_next().await.map_err(map_lancedb_error)? {
+            vector_scoring::append_scores(
+                &mut candidates,
+                &batch,
+                input.vector_column.trim(),
+                score_vector,
+            )?;
+        }
+        Ok(candidates)
+    }
+
+    /// Opens the `input` query with its frozen `metric` and batch `options` under one table snapshot.
+    /// 在同一表快照下，以固定距离度量和批次选项打开检索输入。
+    /// Returns the guarded stream or the exact validation or query failure.
+    /// 返回受守卫保护的读取流，或准确的校验或查询错误。
+    async fn open_vector_search(
+        &self,
+        input: &LanceDbSearchInput,
+        metric: LanceDbDistanceMetric,
+        options: QueryExecutionOptions,
+    ) -> EngineResult<VectorSearchStream> {
         // Canonical physical table identity selects its shared lock.
         // 规范物理表身份选择其共享锁。
         let table_name = normalize_table_name(&input.table_name);
@@ -489,91 +591,47 @@ impl LanceDbEngine {
             )));
         }
 
-        // The table guard is intentionally released before encoding so a long encode does not hold
-        // the table barrier. Only the query itself needs it.
-        // 表守卫刻意在编码前释放，使耗时的编码不会占用表屏障。只有查询本身需要它。
-        let (batches, output_schema) = {
-            // The read guard prevents concurrent table destruction during the query.
-            // 读取守卫防止查询期间并发销毁表。
-            let _table_guard = self.acquire_table_read(&table_name).await;
-            // The global permit respects the configured engine concurrency ceiling.
-            // 全局许可遵守已配置引擎并发上限。
-            let _concurrency_permit = self.acquire_concurrency_permit().await?;
-            // Open only the declared physical table.
-            // 仅打开声明物理表。
-            let table = self.open_table(&table_name).await?;
-            // Freeze the requested distance before filters and execution.
-            // 在过滤及执行之前冻结请求距离。
-            let mut query = table
-                .query()
-                .nearest_to(input.vector.clone())
-                .map_err(map_lancedb_error)?
-                .distance_type(match metric {
-                    LanceDbDistanceMetric::Euclidean => lancedb::DistanceType::L2,
-                    LanceDbDistanceMetric::Cosine => lancedb::DistanceType::Cosine,
-                    LanceDbDistanceMetric::DotProduct => lancedb::DistanceType::Dot,
-                });
+        // Keep table identity and concurrency admission bound to the stream's lifetime.
+        // 将表身份和并发准入绑定到读取流的生命周期。
+        let table_guard = self.acquire_table_read(&table_name).await;
+        let concurrency_permit = self.acquire_concurrency_permit().await?;
+        let table = self.open_table(&table_name).await?;
+        let mut query = table
+            .query()
+            .nearest_to(input.vector.clone())
+            .map_err(map_lancedb_error)?
+            .distance_type(match metric {
+                LanceDbDistanceMetric::Euclidean => lancedb::DistanceType::L2,
+                LanceDbDistanceMetric::Cosine => lancedb::DistanceType::Cosine,
+                LanceDbDistanceMetric::DotProduct => lancedb::DistanceType::Dot,
+            });
 
-            if !input.vector_column.trim().is_empty() {
-                query = query.column(input.vector_column.trim());
-            }
+        if !input.vector_column.trim().is_empty() {
+            query = query.column(input.vector_column.trim());
+        }
 
-            // Omission uses the engine default; explicit counts stay within its sole upper bound.
-            // 省略使用引擎默认值；显式数量保持在唯一上限内。
-            let limit = if input.limit == 0 {
-                DEFAULT_SEARCH_LIMIT
-            } else {
-                (input.limit as usize).min(self.state.options.max_search_limit)
-            };
-            query = query.limit(limit);
-
-            if !input.filter.trim().is_empty() {
-                query = query.only_if(input.filter.trim());
-            }
-
-            // Capture the exact projected schema while the table guard is active.
-            // 表守卫生效期间捕获精确投影结构。
-            let output_schema = query.output_schema().await.map_err(map_lancedb_error)?;
-            // The native query owns distance computation and row ordering.
-            // 原生查询拥有距离计算及行顺序。
-            let stream = query.execute().await.map_err(map_lancedb_error)?;
-            // Collect native batches before releasing the table guard.
-            // 释放表守卫前收集原生批次。
-            let batches: Vec<RecordBatch> =
-                stream.try_collect().await.map_err(map_lancedb_error)?;
-            (batches, output_schema)
+        // Omission uses the engine default; explicit counts stay within its sole upper bound.
+        // 省略使用引擎默认值；显式数量保持在唯一上限内。
+        let limit = if input.limit == 0 {
+            DEFAULT_SEARCH_LIMIT
+        } else {
+            (input.limit as usize).min(self.state.options.max_search_limit)
         };
+        query = query.limit(limit);
+        if !input.filter.trim().is_empty() {
+            query = query.only_if(input.filter.trim());
+        }
 
-        // Count logical rows independently of output encoding.
-        // 独立于输出编码统计逻辑行。
-        let rows = count_rows(&batches);
-        // Resolve only the explicitly supported wire encoding.
-        // 仅解析明确支持的线协议编码。
-        let output_format = normalize_output_format(input.output_format);
-        // Move the projected schema into the bounded encoding task.
-        // 将投影结构移入有界编码任务。
-        let schema = output_schema.clone();
-        // The encoding task owns its batch handles without retaining a table lock.
-        // 编码任务拥有批次句柄，不保留表锁。
-        let encoded = batches.clone();
-        // Offload CPU encoding and surface join or serialization failures.
-        // 将编码计算移出异步线程，并暴露连接或序列化失败。
-        let data = tokio::task::spawn_blocking(move || match output_format {
-            LanceDbOutputFormat::JsonRows => encode_batches_as_json(&schema, &encoded),
-            LanceDbOutputFormat::Unspecified | LanceDbOutputFormat::ArrowIpc => {
-                encode_batches_as_arrow_ipc(&schema, &encoded)
-            }
-        })
-        .await
-        .map_err(|error| {
-            LanceDbEngineError::internal(format!("encoding task panicked: {error}"))
-        })??;
-
-        Ok(LanceDbSearchResult {
-            message: "search completed".to_string(),
-            format: output_format,
-            rows,
-            data,
+        let schema = query.output_schema().await.map_err(map_lancedb_error)?;
+        let batches = query
+            .execute_with_options(options)
+            .await
+            .map_err(map_lancedb_error)?;
+        Ok(VectorSearchStream {
+            batches,
+            schema,
+            _table_guard: table_guard,
+            _concurrency_permit: concurrency_permit,
         })
     }
 

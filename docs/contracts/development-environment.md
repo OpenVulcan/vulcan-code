@@ -81,6 +81,7 @@ LanceDB 及其依赖闭包（lance、datafusion、arrow）只编译进 C 动态�
 
 线协议版本由 `vulcan-lancedb-contract` 的 `wire::PROTOCOL_VERSION` 唯一定义，库与客户端版本不一致时
 直接报 `LibraryUnavailable`，不降级。依赖不变时修改服务代码不会重新编译或链接 LanceDB。
+VMM 召回在原生库内分批读取和评分，向 Core 返回候选 ID 与精确分数。新增检索操作须随同版本的 Core 和原生库一起发布。
 
 - 分发清单 `scripts/shipped-rust-packages.json` 以 `library` 条目登记该库；完整构建、Unix 发布与
   `make core-build`/`make core-restart` 都把它放进服务所在的 `bin/`。

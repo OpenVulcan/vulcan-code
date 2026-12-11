@@ -10,11 +10,11 @@ use std::sync::Arc;
 pub use vulcan_lancedb_contract::config::LanceDbEngineOptions;
 use vulcan_lancedb_contract::error::EngineResult;
 use vulcan_lancedb_contract::types::{
-    LanceDbCompactTableInput, LanceDbCompactTableResult, LanceDbCreateTableInput,
-    LanceDbCreateTableResult, LanceDbDeleteInput, LanceDbDeleteResult, LanceDbDistanceMetric,
-    LanceDbDropTableInput, LanceDbDropTableResult, LanceDbSearchInput, LanceDbSearchResult,
-    LanceDbTableStatisticsInput, LanceDbTableStatisticsResult, LanceDbUpsertInput,
-    LanceDbUpsertResult,
+    LanceDbCompactTableInput, LanceDbCompactTableResult, LanceDbCosineCandidate,
+    LanceDbCreateTableInput, LanceDbCreateTableResult, LanceDbDeleteInput, LanceDbDeleteResult,
+    LanceDbDistanceMetric, LanceDbDropTableInput, LanceDbDropTableResult, LanceDbSearchInput,
+    LanceDbSearchResult, LanceDbTableStatisticsInput, LanceDbTableStatisticsResult,
+    LanceDbUpsertInput, LanceDbUpsertResult,
 };
 use vulcan_lancedb_contract::wire::{Request, Response};
 
@@ -169,6 +169,33 @@ impl LanceDbEngine {
                 result.data = rows;
                 Ok(result)
             }
+            (other, _) => Err(unexpected(other)),
+        }
+    }
+
+    /// Searches with `input` and scores each batch of at most `batch_rows` against `score_vector`.
+    /// 使用 `input` 检索，并对每批至多 `batch_rows` 行用 `score_vector` 评分。
+    /// Returns compact candidate IDs and exact scores, or a query or scoring error from the library.
+    /// 返回紧凑的候选 ID 和精确分数，或原生库的检索或评分错误。
+    pub async fn vector_cosine_candidates(
+        &self,
+        input: LanceDbSearchInput,
+        score_vector: Vec<f32>,
+        batch_rows: u32,
+    ) -> EngineResult<Vec<LanceDbCosineCandidate>> {
+        let engine = self.handle.engine;
+        match call(
+            Request::VectorCosineCandidates {
+                engine,
+                input,
+                score_vector,
+                batch_rows,
+            },
+            Vec::new(),
+        )
+        .await?
+        {
+            (Response::CosineCandidates { candidates }, _) => Ok(candidates),
             (other, _) => Err(unexpected(other)),
         }
     }

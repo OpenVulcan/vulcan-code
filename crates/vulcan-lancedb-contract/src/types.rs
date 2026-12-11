@@ -240,6 +240,18 @@ pub struct LanceDbSearchResult {
     pub data: Vec<u8>,
 }
 
+/// Exact cosine score for a candidate selected by the existing nearest-neighbour query.
+/// 现有最近邻检索选中候选项的精确余弦分数。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct LanceDbCosineCandidate {
+    /// Stable value of the candidate's `id` column.
+    /// 候选项 `id` 列的稳定值。
+    pub id: String,
+    /// Binary64 score bits preserve the exact value across JSON encoding of the wire header.
+    /// 以 binary64 位模式保存分数，使线协议头部经过 JSON 编码后仍保留精确值。
+    pub cosine_bits: u64,
+}
+
 /// Input for deleting rows.
 /// 删除行的输入。
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

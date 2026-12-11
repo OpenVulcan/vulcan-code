@@ -657,10 +657,11 @@ impl InMemoryStorage {
             ));
         }
 
+        // Hold references through ranking so only the retained memories clone their embeddings.
+        // 排名阶段保留引用，仅为最终保留的记忆复制向量。
         let mut eligible = self
             .eligible_memories(context)
-            .into_iter()
-            .map(|memory| (memory.id.as_str().to_owned(), memory))
+            .map(|memory| (memory.id.as_str(), memory))
             .collect::<BTreeMap<_, _>>();
         let mut retained_candidates = Vec::new();
         let mut memories = Vec::new();
@@ -668,11 +669,11 @@ impl InMemoryStorage {
             if retained_candidates.len() >= limit as usize {
                 break;
             }
-            let Some(memory) = eligible.remove(&candidate.memory_id) else {
+            let Some(memory) = eligible.remove(candidate.memory_id.as_str()) else {
                 continue;
             };
             retained_candidates.push(candidate);
-            memories.push(memory);
+            memories.push(memory.clone());
         }
 
         Ok(vulcan_memorymesh_core_contracts::CandidateChannelResult {
@@ -1068,29 +1069,28 @@ impl InMemoryStorage {
         }
     }
 
-    /// Selects active visible memories eligible for a candidate channel.
-    /// 选择具备候选通道资格的活跃可见记忆。
-    fn eligible_memories(&self, context: MemorySearchContext<'_>) -> Vec<MemoryRecord> {
-        self.memories
-            .values()
-            .filter(|memory| {
-                memory.is_visible_to_subject(context.subject_id)
-                    && context
-                        .evaluated_at_ns
-                        .is_none_or(|now| memory.expires_at_ns.is_none_or(|expiry| expiry > now))
-                    && context
-                        .scope_access
-                        .visible_scopes
-                        .contains(&memory.scope_id)
-                    && memory.state == MemoryState::Active
-                    && memory.vector_space_id.as_ref() == Some(context.vector_space_id)
-                    && context
-                        .candidate_scope
-                        .is_none_or(|scope| scope.matches(memory))
-                    && self.memory_visible_for_session_recall(memory, context)
-            })
-            .cloned()
-            .collect()
+    /// Iterates active memories allowed by `context`, borrowing records from this snapshot.
+    /// 按查询上下文遍历获准的活跃记忆，并从当前快照借用记录。
+    fn eligible_memories<'a>(
+        &'a self,
+        context: MemorySearchContext<'a>,
+    ) -> impl Iterator<Item = &'a MemoryRecord> + 'a {
+        self.memories.values().filter(move |memory| {
+            memory.is_visible_to_subject(context.subject_id)
+                && context
+                    .evaluated_at_ns
+                    .is_none_or(|now| memory.expires_at_ns.is_none_or(|expiry| expiry > now))
+                && context
+                    .scope_access
+                    .visible_scopes
+                    .contains(&memory.scope_id)
+                && memory.state == MemoryState::Active
+                && memory.vector_space_id.as_ref() == Some(context.vector_space_id)
+                && context
+                    .candidate_scope
+                    .is_none_or(|scope| scope.matches(memory))
+                && self.memory_visible_for_session_recall(memory, context)
+        })
     }
 
     /// Scores eligible memories with cosine similarity for a vector channel.
@@ -1110,9 +1110,8 @@ impl InMemoryStorage {
                 "reference backend only serves the frozen reference cosine contract",
             ));
         }
-        let eligible = self.eligible_memories(context);
-        let mut scored = eligible
-            .iter()
+        let mut scored = self
+            .eligible_memories(context)
             .filter_map(|memory| {
                 let vector = memory.embedding.as_ref()?;
                 let best = embeddings
@@ -1164,9 +1163,8 @@ impl InMemoryStorage {
                 "reference backend only serves the frozen reference lexical contract",
             ));
         }
-        let eligible = self.eligible_memories(context);
-        let mut scored = eligible
-            .iter()
+        let mut scored = self
+            .eligible_memories(context)
             .map(|memory| {
                 let best = queries
                     .iter()

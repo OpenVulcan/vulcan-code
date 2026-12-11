@@ -16,8 +16,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 use vulcan_lancedb_engine::engine::LanceDbEngine;
 use vulcan_lancedb_engine::types::{
-    LanceDbColumnDef, LanceDbColumnType, LanceDbCreateTableInput, LanceDbDeleteInput,
-    LanceDbInputFormat, LanceDbOutputFormat, LanceDbSearchInput, LanceDbUpsertInput,
+    LanceDbColumnDef, LanceDbColumnType, LanceDbCosineCandidate, LanceDbCreateTableInput,
+    LanceDbDeleteInput, LanceDbInputFormat, LanceDbOutputFormat, LanceDbSearchInput,
+    LanceDbUpsertInput,
 };
 use vulcan_sqlite_engine::sql_exec::SqliteValue;
 
@@ -107,6 +108,10 @@ const COMPLETE_CORE_MUTATION_SQL: &str = "UPDATE vmm_core_mutations SET state = 
 /// Maximum candidate rows requested from LanceDB before exact Core visibility filtering.
 /// 在 Core 精确可见性过滤前从 LanceDB 请求的最大候选行数。
 pub const VMM_VECTOR_SEARCH_LIMIT: u32 = 10_000;
+
+/// Maximum full-vector rows processed together during a VMM read.
+/// VMM 读取时一次处理的完整向量行数上限。
+const VMM_VECTOR_READ_BATCH_ROWS: u32 = 200;
 
 /// Read-consistency window the native VMM vector store runs with, in milliseconds.
 /// 原生 VMM 向量存储使用的读一致性窗口，单位为毫秒。
@@ -2048,7 +2053,7 @@ WHERE operation_id = '{operation_id}' AND state = '{prepared}';
         probe_vector[0] = 1.0;
         let mut loaded = Vec::with_capacity(memory_ids.len());
         let engine = self.vector_engine().await?;
-        for chunk in memory_ids.chunks(200) {
+        for chunk in memory_ids.chunks(VMM_VECTOR_READ_BATCH_ROWS as usize) {
             let expected_ids = chunk.iter().map(String::as_str).collect::<BTreeSet<_>>();
             let identities = chunk
                 .iter()
@@ -2115,28 +2120,12 @@ WHERE operation_id = '{operation_id}' AND state = '{prepared}';
         query_vector: Vec<f32>,
         filter: &VmmVectorSearchFilter,
     ) -> Result<Vec<VmmVectorCandidate>, String> {
-        let expected_dimension = usize::try_from(binding.dimension).map_err(|_| {
-            String::from("The VMM vector dimension exceeds the range supported by this platform")
-        })?;
-        if query_vector.len() != expected_dimension
-            || query_vector.iter().any(|value| !value.is_finite())
-            || filter.subject_id.trim().is_empty()
-            || filter.visible_scope_ids.is_empty()
-        {
-            return Err(String::from("Invalid VMM LanceDB vector query parameters"));
-        }
-        let predicate = build_vector_filter(filter)?;
+        let input = vector_search_input(binding, query_vector, filter)?;
+        let expected_dimension = input.vector.len();
         let result = self
             .vector_engine()
             .await?
-            .vector_search(LanceDbSearchInput {
-                table_name: binding.table_name.clone(),
-                vector: query_vector,
-                limit: VMM_VECTOR_SEARCH_LIMIT,
-                filter: predicate,
-                vector_column: String::from("vector"),
-                output_format: LanceDbOutputFormat::JsonRows,
-            })
+            .vector_search(input)
             .await
             .map_err(|error| format!("Failed to search VMM LanceDB vectors: {error}"))?;
         let rows: Vec<VectorCandidateRow> = serde_json::from_slice(&result.data)
@@ -2157,6 +2146,37 @@ WHERE operation_id = '{operation_id}' AND state = '{prepared}';
                 })
             })
             .collect()
+    }
+
+    /// Returns compact exact scores after the native engine processes the candidate vectors in batches.
+    /// 原生引擎分批处理候选向量后，返回紧凑的精确分数。
+    /// `binding` and `filter` select authorized candidates. `query_vector` is normalized for L2 ranking.
+    /// `binding` 和 `filter` 选择已授权候选，`query_vector` 已归一化并用于 L2 排名。
+    /// `score_vector` is the original query for exact cosine scoring. Returns scores or a storage error.
+    /// `score_vector` 是精确余弦评分使用的原始查询向量。返回候选分数或存储错误。
+    pub async fn search_vector_scores(
+        &self,
+        binding: &VmmVectorSpaceBinding,
+        query_vector: Vec<f32>,
+        score_vector: &[f32],
+        filter: &VmmVectorSearchFilter,
+    ) -> Result<Vec<LanceDbCosineCandidate>, String> {
+        let input = vector_search_input(binding, query_vector, filter)?;
+        let candidates = self
+            .vector_engine()
+            .await?
+            .vector_cosine_candidates(input, score_vector.to_vec(), VMM_VECTOR_READ_BATCH_ROWS)
+            .await
+            .map_err(|error| format!("Failed to score VMM LanceDB vector candidates: {error}"))?;
+        if candidates.iter().any(|candidate| {
+            candidate.id.trim().is_empty()
+                || !(-1.0..=1.0).contains(&f64::from_bits(candidate.cosine_bits))
+        }) {
+            return Err(String::from(
+                "VMM LanceDB returned an invalid scored candidate",
+            ));
+        }
+        Ok(candidates)
     }
 }
 
@@ -2695,6 +2715,35 @@ fn vector_table_columns(dimension: u32) -> Vec<LanceDbColumnDef> {
             nullable: false,
         },
     ]
+}
+
+/// Builds the shared nearest-neighbour input for `binding` using the normalized `query_vector` and exact `filter`.
+/// 以归一化查询和准确过滤条件，为向量空间生成共用最近邻检索输入。
+/// Returns a validated query with the VMM candidate limit or a controlled validation error.
+/// 返回带有 VMM 候选上限的已校验检索，或受控的校验错误。
+fn vector_search_input(
+    binding: &VmmVectorSpaceBinding,
+    query_vector: Vec<f32>,
+    filter: &VmmVectorSearchFilter,
+) -> Result<LanceDbSearchInput, String> {
+    let expected_dimension = usize::try_from(binding.dimension).map_err(|_| {
+        String::from("The VMM vector dimension exceeds the range supported by this platform")
+    })?;
+    if query_vector.len() != expected_dimension
+        || query_vector.iter().any(|value| !value.is_finite())
+        || filter.subject_id.trim().is_empty()
+        || filter.visible_scope_ids.is_empty()
+    {
+        return Err(String::from("Invalid VMM LanceDB vector query parameters"));
+    }
+    Ok(LanceDbSearchInput {
+        table_name: binding.table_name.clone(),
+        vector: query_vector,
+        limit: VMM_VECTOR_SEARCH_LIMIT,
+        filter: build_vector_filter(filter)?,
+        vector_column: String::from("vector"),
+        output_format: LanceDbOutputFormat::JsonRows,
+    })
 }
 
 /// Builds one safe physical LanceDB predicate from explicit Core read grants.

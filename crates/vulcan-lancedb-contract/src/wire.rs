@@ -19,16 +19,16 @@ use serde::{Deserialize, Serialize};
 use crate::config::{DatabaseRuntimeConfig, LanceDbEngineOptions};
 use crate::error::LanceDbEngineError;
 use crate::types::{
-    LanceDbCompactTableInput, LanceDbCompactTableResult, LanceDbCreateTableInput,
-    LanceDbCreateTableResult, LanceDbDeleteInput, LanceDbDeleteResult, LanceDbDistanceMetric,
-    LanceDbDropTableInput, LanceDbDropTableResult, LanceDbSearchInput, LanceDbSearchResult,
-    LanceDbTableStatisticsInput, LanceDbTableStatisticsResult, LanceDbUpsertInput,
-    LanceDbUpsertResult,
+    LanceDbCompactTableInput, LanceDbCompactTableResult, LanceDbCosineCandidate,
+    LanceDbCreateTableInput, LanceDbCreateTableResult, LanceDbDeleteInput, LanceDbDeleteResult,
+    LanceDbDistanceMetric, LanceDbDropTableInput, LanceDbDropTableResult, LanceDbSearchInput,
+    LanceDbSearchResult, LanceDbTableStatisticsInput, LanceDbTableStatisticsResult,
+    LanceDbUpsertInput, LanceDbUpsertResult,
 };
 
 /// Protocol version both sides must report; increment it with every change to this module's types.
 /// 双方必须报告的协议版本；本模块类型的每次变化都必须递增它。
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Library file stem; the platform prefix and suffix come from [`library_file_name`].
 /// 库文件主名；平台前缀与后缀由 [`library_file_name`] 给出。
@@ -149,6 +149,22 @@ pub enum Request {
         /// 距离度量。
         metric: LanceDbDistanceMetric,
     },
+    /// Searches nearest neighbours under L2 and scores each result batch with the original query.
+    /// 按 L2 检索最近邻，并用原始查询向量对每批结果评分。
+    VectorCosineCandidates {
+        /// Engine handle.
+        /// 引擎句柄。
+        engine: u64,
+        /// Frozen nearest-neighbour search parameters, including the normalized query and filter.
+        /// 已固定的最近邻检索参数，包含归一化查询和过滤条件。
+        input: LanceDbSearchInput,
+        /// Original query coordinates used for exact cosine scoring.
+        /// 用于精确余弦评分的原始查询坐标。
+        score_vector: Vec<f32>,
+        /// Maximum number of rows in each batch read for scoring.
+        /// 每批读取以进行评分的最大行数。
+        batch_rows: u32,
+    },
     /// Deletes rows by predicate.
     /// 按谓词删除行。
     Delete {
@@ -239,6 +255,13 @@ pub enum Response {
         /// Operation result without its rows.
         /// 不含行数据的操作结果。
         result: LanceDbSearchResult,
+    },
+    /// The selected candidates are available as IDs and exact score bits.
+    /// 所选候选项以 ID 和精确分数位模式返回。
+    CosineCandidates {
+        /// All scored candidates from the bounded nearest-neighbour query.
+        /// 受限最近邻检索返回的全部已评分候选项。
+        candidates: Vec<LanceDbCosineCandidate>,
     },
     /// Rows were deleted.
     /// 已删除行。

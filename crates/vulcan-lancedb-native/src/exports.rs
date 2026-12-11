@@ -158,6 +158,18 @@ fn execute(request: Request, payload: &[u8]) -> EngineResult<(Response, Vec<u8>)
             let rows = std::mem::take(&mut result.data);
             return Ok((Response::Searched { result }, rows));
         }
+        Request::VectorCosineCandidates {
+            engine: handle,
+            input,
+            score_vector,
+            batch_rows,
+        } => Response::CosineCandidates {
+            candidates: executor.block_on(engine(handle)?.vector_cosine_candidates(
+                &input,
+                &score_vector,
+                batch_rows,
+            ))?,
+        },
         Request::Delete {
             engine: handle,
             input,
