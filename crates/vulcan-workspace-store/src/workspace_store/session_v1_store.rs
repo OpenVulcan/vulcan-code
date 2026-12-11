@@ -1564,6 +1564,19 @@ pub fn publish_edit_session_v1(
     .map_err(SessionV1StoreError::from)
 }
 
+/// Publishes a verified fork replay recovery at `locator` from `current` to `output`.
+/// 在 `locator` 上将已校验的分叉回放修复从 `current` 发布为 `output`。
+/// Returns the exact metadata committed after writing the independent replacement segments.
+/// 返回独立替换分段写入后提交的精确元数据。
+pub fn publish_fork_replay_session_v1(
+    locator: &SessionV1StorageLocator,
+    current: &MetadataDocument,
+    output: &GenerationBuildOutput,
+) -> Result<MetadataDocument, SessionV1StoreError> {
+    super::session_v1::generation::publish_fork_replay_generation(&locator.layout, current, output)
+        .map_err(SessionV1StoreError::from)
+}
+
 /// Persists one complete `SessionDocument` flush candidate through the opaque locator.
 /// 通过不透明定位器持久化一份完整的 `SessionDocument` 刷新候选。
 pub fn flush_session_v1_candidate(

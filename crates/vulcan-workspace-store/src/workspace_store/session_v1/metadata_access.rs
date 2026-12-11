@@ -84,6 +84,16 @@ pub(super) fn read_metadata(path: &Path) -> Result<MetadataDocument, SessionV1Er
     upgrade_metadata(path)
 }
 
+/// Reads the current metadata at `path` while its publication lock is already held.
+/// 在已持有发布锁时读取 `path` 处的当前元数据。
+/// Returns the typed document or a schema or read error without starting an upgrade.
+/// 返回强类型文档、模式错误或读取错误，读取期间不启动升级。
+pub(super) fn read_current_metadata(path: &Path) -> Result<MetadataDocument, SessionV1Error> {
+    let bytes = read_bytes(path)?;
+    require_current_schema(path, &bytes)?;
+    decode(path, &bytes)
+}
+
 /// Validates the metadata family and requires the exact current schema version.
 /// 校验元数据家族并要求精确的当前模式版本。
 /// `bytes` are the untouched file contents. Callers that never upgrade (explicit rebuilds) use it;

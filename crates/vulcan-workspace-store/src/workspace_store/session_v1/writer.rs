@@ -306,11 +306,8 @@ fn write_initial_session_tree(
     compactions: &[CompactionNode],
     events: &[ConversationEvent],
 ) -> Result<MetadataDocument, SessionV1Error> {
-    let generation = metadata.segment_generation;
-    let byte_len = segment_len(events)?;
-    let tail_path = layout.segment_path(generation, 1);
-    write_segment(&tail_path, events, "initial tail segment")?;
-    let filled = build_initial_metadata(metadata, events, byte_len);
+    let filled = build_segmented_metadata(layout, metadata, events)?;
+    write_segmented_generation(layout, &filled, events, "initial tail segment")?;
     let runtime_document = RuntimeDocument {
         initialization_state: runtime_lock.initialization_state,
         current_compaction_id: runtime_lock.current_compaction_id,
@@ -339,8 +336,7 @@ pub(crate) fn verify_existing_session_creation(
     compactions: &[CompactionNode],
     events: &[ConversationEvent],
 ) -> Result<MetadataDocument, SessionV1Error> {
-    let byte_len = segment_len(events)?;
-    let expected_metadata = build_initial_metadata(metadata, events, byte_len);
+    let expected_metadata = build_segmented_metadata(layout, metadata, events)?;
     verify_initial_session_tree(
         layout,
         &expected_metadata,
@@ -352,24 +348,82 @@ pub(crate) fn verify_existing_session_creation(
     Ok(expected_metadata)
 }
 
-/// Builds the exact metadata document committed by one initial creation.
-/// 构建一次初始创建所提交的精确 metadata 文档。
-fn build_initial_metadata(
+/// Builds the exact physical catalog for the supplied `events` at `metadata`'s declared starts.
+/// 按 `metadata` 声明的分段起点，为 `events` 构建精确的物理目录。
+/// An empty catalog declares one active tail from seq 1. `layout` identifies validation errors.
+/// 空目录表示从序号 1 开始的一条活动尾段。`layout` 提供校验错误位置。
+pub(super) fn build_segmented_metadata(
+    layout: &SessionV1Layout,
     metadata: &MetadataDocument,
     events: &[ConversationEvent],
-    tail_byte_len: usize,
-) -> MetadataDocument {
+) -> Result<MetadataDocument, SessionV1Error> {
+    // Only starts carry authority from a source generation. File names and lengths belong to the destination.
+    // 只有分段起点继承自源代次。文件名和长度由目标代次决定。
+    let first = Seq::try_new(1).expect("first seq is always valid");
+    let mut starts: Vec<Seq> = metadata
+        .split_list
+        .iter()
+        .map(|entry| entry.start_seq)
+        .collect();
+    if starts.is_empty() {
+        starts.push(first);
+    }
+    if starts[0] != first
+        || starts.windows(2).any(|pair| pair[0] >= pair[1])
+        || starts[1..].iter().enumerate().any(|(index, start)| {
+            let offset = (start.value() - 1) as usize;
+            let empty_tail = index + 2 == starts.len() && offset == events.len();
+            !empty_tail && events.get(offset).is_none_or(|event| event.seq != *start)
+        })
+    {
+        return Err(SessionV1Error::corrupt(
+            ErrorCode::MetadataCorrupt,
+            layout.metadata_path(),
+            "inherited segment starts must be ordered event positions within the new generation",
+        ));
+    }
+    // Cold loads use each sealed prefix's cumulative local-ID frontier to resume allocation safely.
+    // 冷加载使用每个封存前缀的累计本地 ID 前沿安全恢复分配。
     let mut filled = metadata.clone();
-    filled.split_list = vec![SegmentInfo {
-        segment_number: 1,
-        file_name: SessionV1Layout::segment_file_name(1),
-        start_seq: Seq::try_new(1).expect("first seq is always valid"),
-        end_seq: None,
-        event_count: events.len() as u64,
-        byte_len: tail_byte_len as u64,
-        next_event_local_id: vulcan_session_core::v1::event::next_event_local_id(events),
-    }];
-    filled
+    filled.split_list.clear();
+    let mut next_event_local_id = 1;
+    for (index, &start) in starts.iter().enumerate() {
+        let next = starts.get(index + 1);
+        let end = next.map_or(events.len(), |seq| (seq.value() - 1) as usize);
+        let segment = &events[(start.value() - 1) as usize..end];
+        next_event_local_id =
+            next_event_local_id.max(vulcan_session_core::v1::event::next_event_local_id(segment));
+        let segment_number = index as u64 + 1;
+        filled.split_list.push(SegmentInfo {
+            segment_number,
+            file_name: SessionV1Layout::segment_file_name(segment_number),
+            start_seq: start,
+            end_seq: next.and_then(|_| segment.last().map(|event| event.seq)),
+            event_count: segment.len() as u64,
+            byte_len: segment_len(segment)? as u64,
+            next_event_local_id,
+        });
+    }
+    Ok(filled)
+}
+
+/// Streams validated `events` to the `layout` files selected by a freshly built `metadata` catalog.
+/// 将已校验的 `events` 流式写入新建 `metadata` 目录选定的 `layout` 文件。
+/// `kind` labels write failures. Success means every data file is written before metadata publication.
+/// `kind` 标记写入错误。成功表示所有数据文件均已在元数据发布前写入。
+pub(super) fn write_segmented_generation(
+    layout: &SessionV1Layout,
+    metadata: &MetadataDocument,
+    events: &[ConversationEvent],
+    kind: &str,
+) -> Result<(), SessionV1Error> {
+    for entry in &metadata.split_list {
+        let start = (entry.start_seq.value() - 1) as usize;
+        let end = start + entry.event_count as usize;
+        let path = layout.segment_entry_path(metadata.segment_generation, &entry.file_name);
+        write_segment(&path, &events[start..end], kind)?;
+    }
+    Ok(())
 }
 
 /// Name prefix of an unpublished creation staging directory beside the bucket it publishes into.

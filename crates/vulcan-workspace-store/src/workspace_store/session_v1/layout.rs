@@ -123,6 +123,7 @@ impl SessionV1Layout {
 
     /// Returns the absolute segment file path in one generation.
     /// 返回某个 generation 内分片文件的绝对路径。
+    #[cfg(test)]
     pub fn segment_path(&self, generation: u64, segment_number: u64) -> PathBuf {
         self.segment_entry_path(generation, &Self::segment_file_name(segment_number))
     }

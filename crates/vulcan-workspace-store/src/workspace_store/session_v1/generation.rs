@@ -145,6 +145,85 @@ pub fn publish_edit_generation(
     Ok(published)
 }
 
+/// Commits `output` for the exact `current` fork without rewriting its context or display records.
+/// 为精确的 `current` 分叉提交 `output`，保留其上下文与展示记录。
+/// `layout` resolves the files. Returns the published metadata or a validation/publication failure.
+/// `layout` 定位文件。返回已发布元数据或校验及发布错误。
+pub(crate) fn publish_fork_replay_generation(
+    layout: &SessionV1Layout,
+    current: &MetadataDocument,
+    output: &GenerationBuildOutput,
+) -> Result<MetadataDocument, SessionV1Error> {
+    // The split map switches physical files within the existing event and context generations.
+    // 分片映射在已有事件与上下文代次内切换物理文件。
+    let mut expected = current.clone();
+    expected.split_list = output.metadata.split_list.clone();
+    if expected != output.metadata
+        || current
+            .fork_origin
+            .as_ref()
+            .is_none_or(|origin| origin.source_target_seq != output.history_target_seq)
+    {
+        return Err(invalid_output(
+            layout,
+            "fork recovery must preserve the current session authority",
+        ));
+    }
+
+    // Bind every physical change to the exact current metadata under the existing publication lock.
+    // 使用现有发布锁，将每项物理变更绑定到精确的当前元数据。
+    let metadata_path = layout.metadata_path();
+    let _publication = super::metadata_access::publication_lock(&metadata_path)?;
+    if super::metadata_access::read_current_metadata(&metadata_path)? != *current {
+        return Err(invalid_output(
+            layout,
+            "fork recovery source revision changed",
+        ));
+    }
+    let mut published =
+        super::writer::build_segmented_metadata(layout, &output.metadata, &output.events)?;
+    if published.split_list.len() < current.split_list.len() {
+        return Err(invalid_output(
+            layout,
+            "fork recovery lost existing segment boundaries",
+        ));
+    }
+    // Stage into each old segment's inactive bank while the published bank remains readable.
+    // 在旧分片各自的非活动槽中暂存，已发布的槽继续可读。
+    for (entry, previous) in published.split_list.iter_mut().zip(&current.split_list) {
+        entry.file_name =
+            SessionV1Layout::alternate_segment_file_name(entry.segment_number, &previous.file_name)
+                .ok_or_else(|| {
+                    invalid_output(layout, "fork recovery source has an invalid segment bank")
+                })?;
+    }
+    let metadata_bytes = serde_json::to_vec(&published).map_err(|error| {
+        SessionV1Error::atomic_write(&metadata_path, "serialize", error.to_string())
+    })?;
+    super::writer::write_segmented_generation(
+        layout,
+        &published,
+        &output.events,
+        "fork replay recovery segments",
+    )?;
+    // The existing publication guard covers the atomic rename as well as the revision check.
+    // 已持有的发布锁同时覆盖原子重命名与修订校验。
+    write_file_atomic(
+        &metadata_path,
+        &metadata_bytes,
+        "fork replay recovery metadata",
+    )?;
+    // Retire the former banks only after the replacement map is durable.
+    // 新分片映射持久化后才退役原有槽。
+    for previous in &current.split_list {
+        let path = layout.segment_entry_path(current.segment_generation, &previous.file_name);
+        if let Err(error) = fs::remove_file(&path) {
+            tracing::warn!(path = %path.display(), %error, "Could not retire replaced fork segment");
+        }
+    }
+    Ok(published)
+}
+
 /// Validates that an edited Core output exactly advances the currently published generations.
 /// 校验编辑 Core 输出精确推进当前已发布 generation。
 fn validate_edit_publication_input(

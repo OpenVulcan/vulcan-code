@@ -27,7 +27,9 @@ use vulcan_workbench_model::{
     PendingSessionPromptSource, SessionId, SessionKnowledgeLibrarySelection,
     SessionKnowledgeLibrarySelectionMode, SessionProviderToolTargetSelection, SessionRunPhase,
 };
-use vulcan_workspace_store::workspace_store::{WorkspaceSnapshot, locate_session_v1_storage};
+use vulcan_workspace_store::workspace_store::{
+    WorkspaceSnapshot, locate_optional_session_v1_storage, locate_session_v1_storage,
+};
 
 use crate::conversation_resources_v1::{
     composer_attachment_from_project_resource_v1, validate_project_resource_attachment_reference,
@@ -2519,6 +2521,30 @@ async fn load_existing_submission_v1_authority(
         return Err(format!(
             "existing V1 session `{session_id}` project mismatch: locator=`{project_id}` metadata=`{metadata_project_id}`"
         ));
+    }
+    // Repair on explicit submission before admission and memory precheck. Core bootstrap does no fork lookup.
+    // 在显式提交的准入和记忆预检之前修复。Core 启动阶段不查询分叉来源。
+    if let Some(origin) = handle
+        .unchecked_fork_replay_origin()
+        .map_err(|error| error.to_string())?
+    {
+        match locate_optional_session_v1_storage(controller_runtime, &origin).await {
+            Ok(source) => {
+                // The SQLite index must place both sessions in the same project before source reads.
+                // 读取来源前，SQLite 索引必须确认两条会话同属一个项目。
+                let source = source.filter(|source| source.project_id() == project_id);
+                let repair_handle = Arc::clone(&handle);
+                tokio::task::spawn_blocking(move || {
+                    repair_handle.recover_fork_replay(source.as_ref())
+                })
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| error.to_string())?;
+            }
+            Err(error) => {
+                tracing::warn!(%session_id, %error, "Cannot resolve legacy fork replay source");
+            }
+        }
     }
     Ok(ExistingSubmissionV1Authority { handle, project_id })
 }

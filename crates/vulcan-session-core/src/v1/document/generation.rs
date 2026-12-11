@@ -19,12 +19,14 @@ use crate::v1::event::{
     SystemContextScope, SystemRoleHint, UserInputSource,
 };
 use crate::v1::ids::{ClientActionId, JS_SAFE_INTEGER_MAX, ResourceId, Seq};
-use crate::v1::projection::{derive_active_system_state, provider_fingerprint_mismatches};
+use crate::v1::projection::derive_active_system_state;
 
 use super::{
     ANSWER_MODE_CONTEXT_KEY, SHELL_JOB_CONTINUATION_CONTEXT_KEY, SessionDocument,
     validate_timestamp, validate_user_input,
 };
+
+mod fork_replay;
 
 /// Stable Goal state semantic key reset by every rewritten generation.
 /// 每个重写 generation 都会重置的稳定 Goal 状态语义键。
@@ -125,8 +127,8 @@ pub struct ForkGenerationInput {
 /// 一次历史 generation 构建的完整、与存储无关的结果。
 #[derive(Debug, Clone, PartialEq)]
 pub struct GenerationBuildOutput {
-    /// Complete semantic metadata; the storage owner may only fill `split_list`.
-    /// 完整语义 metadata；存储 owner 只允许填充 `split_list`。
+    /// Complete semantic metadata. A fork supplies inherited split points for storage to materialize.
+    /// 完整语义 metadata。分叉提供继承的分段起点，由存储层生成实际分段目录。
     pub metadata: MetadataDocument,
     /// Complete replacement runtime lock.
     /// 完整替换 runtime 锁。
@@ -268,11 +270,15 @@ impl SessionDocument {
             input.source_turn_end_seq,
             input.now_ms,
         )?;
-        // The child stores its history as one segment from seq 1, so a copied checkpoint written from a later
-        // source segment window can never verify there; it is dropped exactly as the child's loader would.
-        // 子会话把历史存为从 seq 1 开始的单个分段，从更晚源分段窗口写入的复制检查点在那里永远无法校验；
-        // 按子会话加载器同样的方式移除。
-        drop_unverifiable_provider_sources(&mut retained)?;
+        // A replay fingerprint may start at an inherited segment boundary. Keep its original
+        // window even when the fork cuts the last inherited segment short.
+        // 回放指纹可能从继承的分段起点开始。即使分叉截短最后一段，也保留原校验窗口。
+        let segments: Vec<SegmentInfo> = self
+            .segment_catalog
+            .iter()
+            .take_while(|segment| segment.start_seq <= input.source_turn_end_seq)
+            .cloned()
+            .collect();
         let fork_origin = ForkOrigin {
             source_session_id: self.metadata.session_id.clone(),
             source_segment_generation: self.metadata.segment_generation,
@@ -288,13 +294,17 @@ impl SessionDocument {
             None,
             input.now_ms,
         )?;
-        self.finish_generation_build(
+        let mut output = self.finish_generation_build(
             metadata,
-            Vec::new(),
+            segments.clone(),
             retained,
             input.source_turn_end_seq,
             input.now_ms,
-        )
+        )?;
+        // Only segment starts are inherited by the writer. The fork's bytes and file names are computed from its own events.
+        // 写入器仅继承分段起点。分叉的字节数与文件名按自己的事件重新生成。
+        output.metadata.split_list = segments;
+        Ok(output)
     }
 
     /// Validates source durability, residency, and API quiescence before any generation work.
@@ -648,34 +658,9 @@ impl SessionDocument {
     }
 }
 
-/// Removes every checkpoint whose digest does not verify against `events` read from its first event.
-/// 移除摘要无法从 `events` 首个事件起校验通过的每个检查点。
-fn drop_unverifiable_provider_sources(events: &mut [ConversationEvent]) -> Result<(), DomainError> {
-    let mismatched: Vec<bool> = {
-        let hosted: Vec<&crate::v1::event::ProviderSource> =
-            events.iter().filter_map(hosted_provider_source).collect();
-        provider_fingerprint_mismatches(events, &[], &hosted)?
-            .into_iter()
-            .map(|mismatch| mismatch.is_some())
-            .collect()
-    };
-    let mut mismatched = mismatched.into_iter();
-    for event in events.iter_mut() {
-        let source = match &mut event.event {
-            EventBody::AssistantReasoning(reasoning) => &mut reasoning.provider_source,
-            EventBody::AssistantText(text) => &mut text.provider_source,
-            EventBody::ToolCall(tool) => &mut tool.provider_source,
-            _ => continue,
-        };
-        if source.is_some() && mismatched.next().unwrap_or(false) {
-            *source = None;
-        }
-    }
-    Ok(())
-}
-
 /// Returns the replay checkpoint one event hosts, if any.
 /// 返回一个事件承载的重放检查点(如有)。
+#[cfg(test)]
 fn hosted_provider_source(event: &ConversationEvent) -> Option<&crate::v1::event::ProviderSource> {
     match &event.event {
         EventBody::AssistantReasoning(reasoning) => reasoning.provider_source.as_ref(),
@@ -1422,8 +1407,8 @@ mod tests {
         assert_eq!(duration_ms, 5);
     }
 
-    /// A checkpoint written from a later segment window survives an edit and is dropped by a fork.
-    /// 从更晚分段窗口写入的检查点在编辑后保留，在分叉时被移除。
+    /// A checkpoint written from a later segment window survives both an edit and a fork.
+    /// 从更晚分段窗口写入的检查点在编辑及分叉后均保留。
     #[test]
     fn generations_verify_checkpoints_from_their_segment_start() {
         let mut source = SessionDocument::new("source-session", "project", "source", T0);
@@ -1525,7 +1510,7 @@ mod tests {
                 now_ms: T0 + 10,
             })
             .expect("edit keeps the segment start its checkpoint was written from");
-        assert_eq!(source_of(&edited.events), Some((coverage, digest)));
+        assert_eq!(source_of(&edited.events), Some((coverage, digest.clone())));
 
         let forked = source
             .build_fork_generation(ForkGenerationInput {
@@ -1534,8 +1519,15 @@ mod tests {
                 source_turn_end_seq: first_turn_end,
                 now_ms: T0 + 10,
             })
-            .expect("fork drops a checkpoint its single segment cannot verify");
-        assert_eq!(source_of(&forked.events), None);
+            .expect("fork must keep the checkpoint's original segment window");
+        assert_eq!(source_of(&forked.events), Some((coverage, digest)));
+        assert!(
+            forked
+                .metadata
+                .split_list
+                .iter()
+                .any(|segment| segment.start_seq.value() == rollover)
+        );
     }
 
     /// Edit generation rejects unsettled collaboration without mutating the source document.

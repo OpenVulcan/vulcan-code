@@ -18,6 +18,7 @@ use vulcan_session_core::v1::collaboration::{
 };
 
 mod fingerprints;
+mod fork_replay;
 mod maintenance_runtime;
 mod metadata_access;
 mod user_prompt;

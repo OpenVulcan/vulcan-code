@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 use tokio::sync::{Mutex as AsyncMutex, Notify, OwnedMutexGuard};
@@ -62,6 +63,7 @@ use vulcan_workspace_store::workspace_store::{
 };
 
 mod compaction_continuation;
+mod fork_replay;
 mod request_context_preview;
 use request_context_preview::assemble_sourced_request_history;
 pub(crate) use request_context_preview::{
@@ -1057,6 +1059,9 @@ pub(crate) struct SessionHandle {
     /// Sole authoritative mutable session document.
     /// 唯一权威可变会话文档。
     document: Mutex<SessionDocument>,
+    /// Published generation already checked for legacy fork replay recovery. Zero is unchecked.
+    /// 已检查旧分叉回放修复的已发布代次。零表示尚未检查。
+    checked_fork_replay_generation: AtomicU64,
     /// Same-session physical flush serializer.
     /// 同会话物理 flush 串行器。
     writer: Mutex<()>,
@@ -1203,6 +1208,7 @@ impl SessionHandle {
         Arc::new(Self {
             session_id,
             document: Mutex::new(document),
+            checked_fork_replay_generation: AtomicU64::new(0),
             writer: Mutex::new(()),
             mutation_publisher: Mutex::new(()),
             published_streaming_text: Mutex::new(PublishedStreamingText::default()),
@@ -1262,6 +1268,7 @@ impl SessionHandle {
         Arc::new(Self {
             session_id,
             document: Mutex::new(document),
+            checked_fork_replay_generation: AtomicU64::new(0),
             writer: Mutex::new(()),
             mutation_publisher: Mutex::new(()),
             published_streaming_text: Mutex::new(PublishedStreamingText::default()),
