@@ -11,6 +11,7 @@ ok | Katalog und Modellgrenzen synchronisieren | Hy3 und Hy4 Preview wurden aus 
 
 ```ui-checklist
 ok | Verzweigte Unterhaltungen fortsetzen | Neue Zweige behalten ihre Wiedergabeprüfpunkte. Geeignete ältere Zweige können fehlende Prüfpunkte beim Senden einer Nachricht oder beim Fortsetzen wiederherstellen.
+ok | Kontextkomprimierung nach einer Zeitkorrektur abschließen | Wird die Systemuhr während der Komprimierung zurückgestellt, kann der Wartungsvorgang trotzdem abgeschlossen werden.
 ```
 
 ### VMM-Gedächtnis

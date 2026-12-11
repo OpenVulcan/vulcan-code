@@ -198,6 +198,8 @@ async fn maintenance_settlement_keeps_existing_terminal() {
     let execution = prepare(&state, &registry, &handle, admission, source, 10)
         .await
         .unwrap();
+    // Inject a wall-clock rollback after the durable start to exercise the terminal timestamp bound.
+    // 在可靠起始记录后注入时钟回拨，验证终态时间戳的下界。
     handle
         .mutate_in_memory(
             SessionMutationAdmission::ExistingTurn,
@@ -206,7 +208,7 @@ async fn maintenance_settlement_keeps_existing_terminal() {
                 document.finish_context_maintenance(
                     &execution.execution_id,
                     TurnClosureReason::Failed,
-                    11,
+                    execution.started_at_ms - 1,
                 )
             },
         )
@@ -223,18 +225,18 @@ async fn maintenance_settlement_keeps_existing_terminal() {
     .unwrap();
     handle
         .read(|document| {
-            assert_eq!(
-                document
-                    .metadata
-                    .context_maintenance
-                    .as_ref()
-                    .unwrap()
-                    .terminal
-                    .as_ref()
-                    .unwrap()
-                    .reason,
-                TurnClosureReason::Failed
-            );
+            // The retry preserves the terminal already recorded at the causal lower bound.
+            // 重试保留按因果时间下界记录的既有终态。
+            let terminal = document
+                .metadata
+                .context_maintenance
+                .as_ref()
+                .unwrap()
+                .terminal
+                .as_ref()
+                .unwrap();
+            assert_eq!(terminal.reason, TurnClosureReason::Failed);
+            assert_eq!(terminal.completed_at_ms, execution.started_at_ms);
             assert_eq!(document.memory_revision(), document.durable_revision());
         })
         .unwrap();

@@ -11,6 +11,7 @@ ok | Synchroniser le catalogue et les limites | Hy3 et Hy4 Preview sont retirés
 
 ```ui-checklist
 ok | Reprendre une branche de conversation | Les nouvelles branches gardent leurs points de reprise. Les anciennes branches admissibles peuvent rétablir les points manquants lors de l’envoi d’un message ou de la reprise.
+ok | Terminer la compaction après un recul de l’horloge | Si l’horloge système recule pendant la compaction, le tour de maintenance peut se terminer normalement.
 ```
 
 ### Mémoire VMM

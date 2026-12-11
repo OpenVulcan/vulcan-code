@@ -11,6 +11,7 @@ ok | Sincronizar o catálogo e os limites | Hy3 e Hy4 Preview saíram do catálo
 
 ```ui-checklist
 ok | Retomar conversas ramificadas | As novas ramificações mantêm seus pontos de controle de reprodução. Ramificações anteriores que atendam às condições podem restaurar os pontos ausentes ao enviar uma mensagem ou retomar.
+ok | Concluir a compactação quando o relógio retrocede | Se o relógio do sistema retroceder durante a compactação, o turno de manutenção ainda pode ser encerrado normalmente.
 ```
 
 ### Memória VMM

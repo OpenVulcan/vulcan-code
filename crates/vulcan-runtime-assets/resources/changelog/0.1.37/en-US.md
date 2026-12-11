@@ -11,6 +11,7 @@ ok | Sync the catalog and model limits | Removes Hy3 and Hy4 Preview from Go and
 
 ```ui-checklist
 ok | Continue forked conversations reliably | New forks keep their replay checkpoints. Eligible older forks can recover missing checkpoints when you send a message or resume.
+ok | Finish context maintenance after a clock rollback | A system clock adjustment during compaction can no longer prevent the maintenance turn from closing.
 ```
 
 ### VMM memory

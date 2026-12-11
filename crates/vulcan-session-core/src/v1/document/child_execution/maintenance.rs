@@ -338,9 +338,9 @@ impl SessionDocument {
                 field: "context_maintenance.terminal_busy_or_replaced",
             });
         }
-        // Retain a permanent exact receipt instead of relying on the mutable current context pointer during reload.
-        // 保留永久精确回执，避免重载时依赖可变当前上下文指针。
-        let compaction_id = if reason == TurnClosureReason::Completed {
+        // Keep the exact committed node and the latest recorded cause of the terminal publication.
+        // 保留精确已提交节点和终态发布所依赖的最晚已记录时间。
+        let (compaction_id, latest_cause_at_ms) = if reason == TurnClosureReason::Completed {
             // A successful Provider response alone is insufficient; the canonical context pointer must be committed.
             // 仅供应商响应成功不足以完成；必须提交规范上下文指针。
             let node = self
@@ -355,10 +355,16 @@ impl SessionDocument {
                 && matches!(&event.event, EventBody::ApiStarted(api) if api.api_call_id == node.api_call_id && api.purpose == ApiPurposeKind::Compaction)) {
                 return Err(DomainError::CollaborationStateViolation { field: "context_maintenance.foreign_compaction" });
             }
-            Some(node.compaction_id)
+            (
+                Some(node.compaction_id),
+                record.started_at_ms.max(node.created_at_ms),
+            )
         } else {
-            None
+            (None, record.started_at_ms)
         };
+        // A clock adjustment must not place the terminal before its durable start or committed compaction.
+        // 时钟校正不能使终态早于可靠起始记录或已提交的压缩节点。
+        let completed_at_ms = now_ms.max(latest_cause_at_ms);
         self.ensure_transition_capacity(3, 0)?;
         // Terminal record, auxiliary boundary and unique statistics share one atomic publication.
         // 终态记录、辅助边界与唯一统计共享一次原子发布。
@@ -371,7 +377,7 @@ impl SessionDocument {
             reason,
             compaction_id,
             end_seq,
-            completed_at_ms: now_ms,
+            completed_at_ms,
         });
         record.validate(self.segment_generation())?;
         // Aggregate only the auxiliary turn, leaving original business statistics untouched.
@@ -389,7 +395,7 @@ impl SessionDocument {
             Some(record.turn_id),
             EventVisibility::HostOnly,
             EventBody::ContextMaintenance(record.clone()),
-            now_ms,
+            completed_at_ms,
         )?;
         if self.stage_turn_closure(
             &mut allocator,
@@ -397,8 +403,8 @@ impl SessionDocument {
             record.turn_id,
             record.started_seq,
             reason,
-            now_ms - record.started_at_ms,
-            now_ms,
+            completed_at_ms - record.started_at_ms,
+            completed_at_ms,
             buckets,
         )? != end_seq
         {
@@ -420,7 +426,11 @@ impl SessionDocument {
             closed: true,
             ..turn
         });
-        self.bump_revision(&[DirtyFile::Metadata, DirtyFile::ActiveTail], now_ms, &seqs);
+        self.bump_revision(
+            &[DirtyFile::Metadata, DirtyFile::ActiveTail],
+            completed_at_ms,
+            &seqs,
+        );
         Ok(IdempotentMutation::Committed(end_seq))
     }
 
