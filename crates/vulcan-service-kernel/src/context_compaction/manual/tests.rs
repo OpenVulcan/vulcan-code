@@ -169,7 +169,22 @@ async fn verify_manual_compaction_replacement(borrowed: bool) {
         // Both business and pending request metadata remain owned by ordinary admission.
         // 业务及待生效请求元数据仍归普通准入持有。
         let document = &loaded.document;
-        assert!(document.runtime_lock.current_compaction_id.is_some());
+        assert!(
+            document.runtime_lock.current_compaction_id.is_some(),
+            "replacement route did not publish a compaction node with borrowed={borrowed}. Recorded failure {:?}",
+            document
+                .events()
+                .iter()
+                .rev()
+                .find_map(|event| match &event.event {
+                    EventBody::DisplayNote(note)
+                        if note.reason_code == "context_compaction_failed" =>
+                    {
+                        note.redacted_detail.as_deref()
+                    }
+                    _ => None,
+                })
+        );
         assert_eq!(
             document.active_turn().is_some_and(|turn| !turn.closed),
             borrowed

@@ -99,8 +99,8 @@ fn manual_compaction_opens_real_api_owner_and_preserves_business() {
             },
         )
         .unwrap();
-    // compaction_id ties the input handoff to this exact summary checkpoint.
-    // compaction_id 将输入交接绑定到本次精确摘要检查点。
+    // A clock rollback before the node write must preserve replay and the exact handoff checkpoint.
+    // 节点写入前的时钟回拨必须保留回放及精确的输入交接检查点。
     let compaction_id = document
         .record_compaction(
             CompactionCommitInput::new(
@@ -110,7 +110,7 @@ fn manual_compaction_opens_real_api_owner_and_preserves_business() {
                 "Retained task state",
                 LockedBaselineProjection::empty(),
             ),
-            14,
+            started.started_at_ms - 1,
         )
         .unwrap()
         .into_value();
@@ -187,6 +187,15 @@ fn manual_compaction_opens_real_api_owner_and_preserves_business() {
     );
     publish(&mut document);
     document = reload(&document);
+    assert_eq!(
+        document
+            .compactions
+            .iter()
+            .find(|node| node.compaction_id == compaction_id)
+            .unwrap()
+            .created_at_ms,
+        started.started_at_ms
+    );
     assert_eq!(document.active_turn().unwrap().turn_id, turn_id);
     assert_eq!(document.metadata.input_state.queued_inputs.len(), 1);
     assert_eq!(

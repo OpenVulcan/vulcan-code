@@ -159,12 +159,12 @@ impl SessionDocument {
         } = input;
         content.validate_images(retained_from_seq, occurred_at_seq)?;
         let locked_sources = locked_baseline.into_locked_sources();
-        let started = self
+        let (started_turn_id, started) = self
             .events
             .iter()
             .find_map(|event| match &event.event {
                 EventBody::ApiStarted(started) if started.api_call_id == api_call_id => {
-                    Some(started)
+                    Some((event.turn_id, started))
                 }
                 _ => None,
             })
@@ -280,6 +280,17 @@ impl SessionDocument {
             }
             return Ok(IdempotentMutation::Idempotent(existing.compaction_id));
         }
+        // A maintenance node belongs to its exact API turn and must not predate the durable start.
+        // 维护节点属于精确 API 回合，其时间不得早于该回合的可靠起始记录。
+        let committed_at_ms = match self.metadata.context_maintenance.as_ref() {
+            Some(maintenance)
+                if started_turn_id == Some(maintenance.turn_id)
+                    && maintenance.terminal.is_none() =>
+            {
+                now_ms.max(maintenance.started_at_ms)
+            }
+            _ => now_ms,
+        };
         // The next formal node write first drops unpublished candidates left
         // over from a failed runtime write, so an in-process failure can never
         // cause the next compaction to append on top of them (plan 6.2/5.8.3,
@@ -300,7 +311,7 @@ impl SessionDocument {
             occurred_at_seq,
             retained_from_seq,
             content,
-            created_at_ms: now_ms,
+            created_at_ms: committed_at_ms,
         });
         // A delayed result cannot publish an older generation after a newer node has become durable.
         // 迟到结果不能在较新节点已可靠发布后再发布更旧代次。
@@ -316,7 +327,11 @@ impl SessionDocument {
         self.id_allocator = staged_allocator;
         self.compactions = staged_compactions;
         self.runtime_lock = staged_runtime_lock;
-        self.bump_revision(&[DirtyFile::Compactions, DirtyFile::Runtime], now_ms, &[]);
+        self.bump_revision(
+            &[DirtyFile::Compactions, DirtyFile::Runtime],
+            committed_at_ms,
+            &[],
+        );
         Ok(IdempotentMutation::Committed(compaction_id))
     }
 
