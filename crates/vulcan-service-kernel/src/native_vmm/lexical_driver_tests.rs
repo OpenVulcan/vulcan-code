@@ -16,6 +16,9 @@ mod lexical_boundary_tests;
 #[path = "precheck_origin_acceptance_tests.rs"]
 mod precheck_origin_acceptance_tests;
 
+#[path = "vector_batch_recovery_acceptance_tests.rs"]
+mod vector_batch_recovery_acceptance_tests;
+
 /// Supplies only deterministic query embeddings while all storage effects execute on the production driver.
 /// 仅提供确定性查询嵌入，全部存储效果仍在生产驱动执行。
 struct FixedEmbeddingHost {

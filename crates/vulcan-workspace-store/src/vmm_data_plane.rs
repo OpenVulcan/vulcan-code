@@ -1876,8 +1876,8 @@ WHERE operation_id = '{operation_id}' AND state = '{prepared}';
         })
     }
 
-    /// Upserts one validated batch into its dimension-specific LanceDB table.
-    /// 将一个已校验批次写入其维度固定的 LanceDB 表。
+    /// Upserts validated records into their dimension-specific table in bounded JSON batches.
+    /// 将已校验记录作为大小受限的 JSON 批次写入其维度固定的 LanceDB 表。
     ///
     /// # Parameters
     /// 参数
@@ -1886,8 +1886,8 @@ WHERE operation_id = '{operation_id}' AND state = '{prepared}';
     ///
     /// # Returns
     /// 返回值
-    /// Success after every row is accepted, or a controlled validation/storage error.
-    /// 全部记录被接受后返回成功，否则返回受控校验或存储错误。
+    /// Success after every batch is accepted. A retry merges by the same memory IDs.
+    /// 全部批次被接受后返回成功。重试使用相同的记忆 ID 执行合并。
     pub async fn upsert_vectors(
         &self,
         binding: &VmmVectorSpaceBinding,
@@ -1909,27 +1909,60 @@ WHERE operation_id = '{operation_id}' AND state = '{prepared}';
                 "The VMM LanceDB vector batch contains invalid records",
             ));
         }
-        let rows = records
-            .iter()
-            .map(|record| {
-                serde_json::json!({
-                    "id": record.memory_id,
-                    "access_class": record.access_class,
-                    "source_subject_id": record.source_subject_id,
-                    "scope_id": record.scope_id,
-                    "origin_session_source_id": record.origin_session_source_id,
-                    "vector": record.vector,
-                })
-            })
-            .collect::<Vec<_>>();
-        let data = serde_json::to_vec(&rows)
-            .map_err(|error| format!("Failed to encode the VMM LanceDB vector batch: {error}"))?;
-        self.vector_engine()
-            .await?
+        // The engine's limit applies to the complete JSON array passed to LanceDB.
+        // 引擎限制作用于传给 LanceDB 的完整 JSON 数组。
+        let engine = self.vector_engine().await?;
+        let max_payload = engine.options().max_upsert_payload;
+        // Retain only the current array and the next encoded row while streaming the batches.
+        // 流式写入批次时只保留当前数组和下一行编码。
+        let mut batch = vec![b'['];
+        for record in records {
+            let row = serde_json::to_vec(&serde_json::json!({
+                "id": record.memory_id,
+                "access_class": record.access_class,
+                "source_subject_id": record.source_subject_id,
+                "scope_id": record.scope_id,
+                "origin_session_source_id": record.origin_session_source_id,
+                "vector": record.vector,
+            }))
+            .map_err(|error| format!("Failed to encode a VMM LanceDB vector row: {error}"))?;
+            // Include both brackets and every comma in the exact serialized byte count.
+            // 将两个方括号及每个逗号计入准确的序列化字节数。
+            let single_row_payload = row.len() + 2;
+            if single_row_payload > max_payload {
+                return Err(format!(
+                    "A VMM LanceDB vector row requires {single_row_payload} bytes including JSON brackets (max {max_payload})"
+                ));
+            }
+            let needs_separator = batch.len() > 1;
+            if batch.len() + usize::from(needs_separator) + row.len() + 1 > max_payload {
+                Self::write_vector_batch(&engine, &binding.table_name, batch).await?;
+                batch = vec![b'['];
+            } else if needs_separator {
+                batch.push(b',');
+            }
+            batch.extend_from_slice(&row);
+        }
+        Self::write_vector_batch(&engine, &binding.table_name, batch).await
+    }
+
+    /// Closes the bounded JSON `batch` and merges its rows in `table_name` through `engine` by memory ID.
+    /// 将受限 JSON `batch` 封口，并通过 `engine` 按记忆 ID 合并至 `table_name`。
+    /// Returns after a successful upsert or an explicit storage error.
+    /// 写入成功后返回，存储失败时返回明确错误。
+    async fn write_vector_batch(
+        engine: &LanceDbEngine,
+        table_name: &str,
+        mut batch: Vec<u8>,
+    ) -> Result<(), String> {
+        batch.push(b']');
+        // The caller advances the mutation journal after every batch completes.
+        // 调用方在所有批次完成后推进变更账本。
+        engine
             .vector_upsert(LanceDbUpsertInput {
-                table_name: binding.table_name.clone(),
+                table_name: table_name.to_owned(),
                 input_format: LanceDbInputFormat::JsonRows,
-                data,
+                data: batch,
                 key_columns: vec![String::from("id")],
             })
             .await
