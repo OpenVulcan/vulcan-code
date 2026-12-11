@@ -16,7 +16,7 @@ const INSERTION_TEXTS: [&str; 2] = ["insertion-alpha", "insertion-beta"];
 /// 通过真实接收器产生一条已校验子任务回流，不启动供应商传输。
 /// Returns the exact durable result accepted by the parent's public return API.
 /// 返回父会话公开回流接口接纳的精确持久结果。
-async fn completed_child_return() -> SubagentReturnInput {
+pub(super) async fn completed_child_return() -> SubagentReturnInput {
     // The child owns independent canonical history and its own sink.
     // 子任务持有独立规范历史及接收器。
     let child = published_open_turn();

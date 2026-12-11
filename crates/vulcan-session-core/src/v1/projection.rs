@@ -881,6 +881,14 @@ impl ProjectionFold<'_> {
                     item: ProjectedItem::SubagentReturnText { text },
                     user_prompt_parameters: None,
                 };
+                // The owning ApiStats releases the return after the complete assistant replay group.
+                // 所属 ApiStats 在完整助手回放组之后释放子代理回流。
+                // ImmutableProjectionV1 keeps the original boundary to validate published checkpoints.
+                // ImmutableProjectionV1 保留原有分组边界，以校验已发布的检查点。
+                if !self.fingerprint && !self.pending.is_empty() {
+                    self.deferred_items.push(projected);
+                    return Ok(());
+                }
                 let had_open_api_group = !self.pending.is_empty();
                 flush_pending(&mut self.items, &mut self.pending)?;
                 if !had_open_api_group {

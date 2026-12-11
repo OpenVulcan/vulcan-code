@@ -1,6 +1,7 @@
 //! Local compaction continuation through persistence, V1 preparation and real protocol encoding.
 //! 经持久化、V1 准备及真实协议编码验证本地压缩续接。
 
+mod interleaved_replay;
 mod vmm_epoch;
 
 use super::*;

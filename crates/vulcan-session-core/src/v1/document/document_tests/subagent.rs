@@ -2,9 +2,94 @@
 //! 可靠子任务返回身份、记账及投递回归测试。
 
 use super::*;
+use crate::v1::projection::{ProjectedItem, project_provider_items, provider_visible_fingerprint};
+use sha2::{Digest, Sha256};
 
 mod owned_returns;
 mod result_consumption;
+
+/// Verifies an interrupted API keeps its child result while published checkpoints keep their V1 grouping.
+/// 验证中断 API 保留子代理结果，已发布的检查点继续使用 V1 分组。
+/// Returns the domain error if the isolated parent or durable child fixture cannot be built.
+/// 隔离父会话或持久子会话夹具构造失败时返回领域错误。
+#[test]
+fn interrupted_api_with_child_return_retains_the_result_and_the_legacy_fingerprint()
+-> Result<(), DomainError> {
+    // Use the validated return of an independently completed child execution.
+    // 使用独立完成的子任务执行所产生的已校验回流。
+    let (child, final_turn_id, source_assistant_text_seq) = durable_child_return_fixture()?;
+    let child_return = child.build_subagent_return_input(SubagentReturnBuildRequest {
+        final_turn_id,
+        child_task_id: SubagentTaskId::try_new("interrupted-parent")?,
+        source_assistant_text_seq,
+    })?;
+
+    // Interleave that return between the parent's two semantic events before interrupting the API.
+    // 将回流穿插在父会话的两条语义事件之间，随后中断 API。
+    let mut parent = new_document();
+    parent.submit_root_input_fixture("delegate", vec![], T0)?;
+    let api = parent.start_api(
+        ApiPurposeKind::MainGeneration,
+        ApiRequestSnapshot::new("fixture", "model"),
+        T0 + 1,
+    )?;
+    parent.append_reasoning(
+        api,
+        "partial reasoning",
+        AssistantSemanticStatus::Completed,
+        T0 + 2,
+    )?;
+    parent.append_subagent_return(child_return, T0 + 3)?;
+    let text_seq = parent
+        .append_assistant_text(
+            api,
+            "partial answer",
+            AssistantSemanticStatus::Streaming,
+            T0 + 4,
+        )?
+        .into_value();
+    parent.interrupt_active_api(T0 + 5)?;
+
+    // Actual requests keep the independent child result and drop both partial assistant fragments.
+    // 实际请求保留独立子任务结果，丢弃两段不完整的助手内容。
+    let projected = project_provider_items(parent.events(), None, &[])?;
+    let [
+        user @ ProjectedItem::UserInput { .. },
+        returned @ ProjectedItem::SubagentReturnText { .. },
+    ] = projected.as_slice()
+    else {
+        panic!("expected only root input and child return after interruption: {projected:?}");
+    };
+
+    // ImmutableProjectionV1 hashed two assistant fragments around the return at the saved coverage boundary.
+    // ImmutableProjectionV1 在已保存的覆盖边界按回流前后两段助手内容计算哈希。
+    let legacy_items = [
+        user.clone(),
+        ProjectedItem::AssistantText {
+            text: String::new(),
+            reasoning: Some("partial reasoning".into()),
+            tool_calls: Vec::new(),
+            provider_source: None,
+        },
+        returned.clone(),
+        ProjectedItem::AssistantText {
+            text: "partial answer".into(),
+            reasoning: None,
+            tool_calls: Vec::new(),
+            provider_source: None,
+        },
+    ];
+    let legacy_bytes = serde_json::to_vec(&legacy_items).unwrap();
+    let legacy_fingerprint = Sha256::digest(legacy_bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
+    assert_eq!(
+        provider_visible_fingerprint(parent.events(), text_seq)?,
+        legacy_fingerprint,
+    );
+    Ok(())
+}
 
 /// A final return includes stopped predecessor usage and additive timing exactly once.
 /// 最终回流恰好一次包含此前停止回合的用量与可累加计时。
