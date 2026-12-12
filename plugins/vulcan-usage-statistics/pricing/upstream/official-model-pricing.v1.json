@@ -1238,6 +1238,28 @@
       ],
       "basis": "OpenAI 标准实时参考价，缓存写入采用 30 分钟档。超过 272,000 输入 Token 时整笔请求使用长上下文价。"
     },
+    "gpt-6.3-astra": {
+      "displayName": "GPT-6.3 Astra",
+      "prices": {
+        "inputPerMillion": "8",
+        "outputPerMillion": "40",
+        "cacheReadPerMillion": "0.40",
+        "cacheWritePerMillion": "10"
+      },
+      "contextTiers": [{
+        "aboveInputTokens": 272000,
+        "prices": {
+          "inputPerMillion": "16",
+          "outputPerMillion": "60",
+          "cacheReadPerMillion": "0.80",
+          "cacheWritePerMillion": "20"
+        }
+      }],
+      "sources": [
+        "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
+      ],
+      "basis": "2026-12-12 核对 OpenAI 标准实时参考价，缓存写入采用 30 分钟档。超过 272,000 输入 Token 时整笔请求使用长上下文价。"
+    },
     "grok-4.6": {
       "displayName": "Grok 4.6",
       "prices": {
