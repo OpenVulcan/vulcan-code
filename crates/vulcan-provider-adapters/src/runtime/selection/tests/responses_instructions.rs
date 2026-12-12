@@ -23,6 +23,10 @@ use vulcan_llm_core::{
     OPENAI_CODEX_RESPONSES_PROFILE_ID, OPENAI_RESPONSES_PROFILE_ID, ProtocolRegistry,
 };
 
+// Use a synthetic account window to detect accidental overrides by the larger core model window.
+// 用合成账号窗口检测更大的核心模型窗口是否意外覆盖账号发现值。
+const CODEX_DISCOVERED_WINDOW: u64 = 272_000;
+
 /// Returns a single synthetic text message with the supplied author and unmodified text.
 /// 根据指定角色及原始文本返回一条合成消息。
 fn message(role: MessageRole, text: &str) -> AiMessage {
@@ -93,6 +97,15 @@ fn model_fixture(
         // 原始发现证明可见性，但不会提供模型的输入模态。
         crate::discovery::parse_openai_chatgpt_plan_catalog(&account.id, 1, &discovery.to_string())
             .unwrap()
+    } else if protocol == OPENAI_CODEX_RESPONSES_PROFILE_ID {
+        // Codex reports its own context window and can advertise modes beyond the fixed effort enum.
+        // Codex 目录自行提供上下文窗口，还可能包含固定思考档位枚举之外的模式。
+        let discovery = json!({"models": models.iter().map(|id| json!({
+            "slug": id, "visibility": "list", "context_window": CODEX_DISCOVERED_WINDOW,
+            "supported_reasoning_levels": [{"effort":"low"}, {"effort":"ultra"}, {"effort":"persistent"}]
+        })).collect::<Vec<_>>()});
+        crate::discovery::parse_openai_codex_model_catalog(&account.id, 1, &discovery.to_string())
+            .unwrap()
     } else {
         // Reproduce ID-only OpenAI catalog entries used by the other selector tests.
         // 复现其他选择测试使用的仅含 ID 的 OpenAI 目录条目。
@@ -129,13 +142,18 @@ fn model_fixture(
     (runtime, config)
 }
 
-/// Verifies both declared public models across requests with and without a one-shot instruction.
-/// 验证两个公开模型在含有和省略单次指令的连续请求中的实际行为。
+/// Verifies public models across requests with and without a one-shot instruction.
+/// 验证公开模型在含有和省略单次指令的连续请求中的实际行为。
 #[tokio::test]
 async fn public_responses_instruction_placement_on_the_wire() {
     // The older public rule provides a control on the same account and endpoint.
     // 旧版公开模型规则提供同一账号与端点上的对照。
-    let models = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol"];
+    let models = [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.3-astra",
+        "gpt-6.1-sol",
+    ];
     // Exercise the production model binding for this service entry.
     // 执行此服务入口的生产模型绑定。
     let (runtime, config) = model_fixture("public-api", OPENAI_RESPONSES_PROFILE_ID, &models);
@@ -239,13 +257,20 @@ async fn public_responses_instruction_placement_on_the_wire() {
     }
 }
 
-/// Verifies a saved Codex account honors its toggle and sends native GPT-6.2 requests over HTTP SSE.
-/// 验证已保存的 Codex 账号尊重启停状态，并以 HTTP SSE 发送原生 GPT-6.2 请求。
+/// Verifies saved Codex account toggles and native Lite execution. Takes no arguments and returns unit.
+/// 验证已保存的 Codex 账号开关和原生 Lite 请求。无参数，返回单元值。
 #[tokio::test]
 async fn saved_codex_account_executes_over_http_responses() {
+    for model in ["gpt-6.2-sol", "gpt-6.3-astra", "gpt-6.1-terra"] {
+        verify_codex_lite_execution(model).await;
+    }
+}
+
+/// Checks one discovered model ID through the account selector and local HTTP peer. Returns unit.
+/// 通过账号选择器和本地 HTTP 接收端验证传入的已发现模型 ID，返回单元值。
+async fn verify_codex_lite_execution(model: &str) {
     // Resolve the model through the bundled Codex entry and existing account graph.
     // 通过随包 Codex 入口和已有账号图解析模型。
-    let model = "gpt-6.2-sol";
     let (runtime, mut config) = model_fixture(
         "codex-subscription",
         OPENAI_CODEX_RESPONSES_PROFILE_ID,
@@ -261,12 +286,29 @@ async fn saved_codex_account_executes_over_http_responses() {
     );
     config.set_connection_enabled("fixture", true).unwrap();
     runtime.reapply_model_catalog_overlays(&config).unwrap();
-    // Redirect physical traffic to a local peer while retaining the selected protocol and model.
-    // 把真实网络流量重定向至本地，同时保留所选协议及模型。
-    let mut route = runtime
+    // Confirm that live discovery owns the window while the route restricts native attachments.
+    // 确认实时发现决定窗口，线路约束原生附件类型。
+    let selected = runtime
         .resolve_connection_model_selection(&config, "fixture", "openai", model)
-        .unwrap()
-        .route;
+        .unwrap();
+    assert_eq!(
+        selected.model.capabilities.context_limit,
+        Some(CODEX_DISCOVERED_WINDOW)
+    );
+    assert_eq!(
+        selected.model.capabilities.input_resources,
+        [ResourceKind::Image]
+    );
+    assert!(
+        selected
+            .model
+            .capabilities
+            .reasoning_efforts
+            .contains(&vulcan_ai_contract::ReasoningEffort::Ultra)
+    );
+    // Only change the destination after the native route has been resolved.
+    // 仅在解析原生线路后替换请求目的地址。
+    let mut route = selected.route;
     assert_eq!(
         route.protocol_route.protocol_profile_id,
         OPENAI_CODEX_RESPONSES_PROFILE_ID
@@ -333,8 +375,8 @@ async fn saved_codex_account_executes_over_http_responses() {
     assert!(body.get("instructions").is_none());
 }
 
-/// Verifies account-scoped model choices, GPT-6.2 prefix placement, and plan wire restrictions.
-/// 验证账号专属的模型选择、GPT‑6.2 提示词前缀及套餐线路限制。
+/// Verifies account-scoped model choices, developer prefix placement, and plan wire restrictions.
+/// 验证账号专属的模型选择、开发者提示词前缀及套餐线路限制。
 #[test]
 fn chatgpt_plan_projects_stateless_responses_and_no_image_generation() {
     let account_models = crate::discovery::parse_openai_chatgpt_plan_catalog(
@@ -355,13 +397,25 @@ fn chatgpt_plan_projects_stateless_responses_and_no_image_generation() {
             .collect::<Vec<_>>(),
         ["gpt-6.2-astra"]
     );
+    for model in ["gpt-6.2-astra", "gpt-6.3-astra"] {
+        verify_chatgpt_plan_projection(model);
+    }
+}
+
+/// Checks stateless request encoding for one account-visible model ID. Returns unit.
+/// 验证一个账号可见模型 ID 的无状态请求编码，返回单元值。
+fn verify_chatgpt_plan_projection(model: &str) {
+    // Install only the supplied model so other known models remain unavailable.
+    // 仅安装指定模型，用于验证账号可见性限制。
     let (runtime, config) = model_fixture(
         crate::OPENAI_CHATGPT_PLAN_ENTRY_ID,
         OPENAI_RESPONSES_PROFILE_ID,
-        &["gpt-6.2-astra"],
+        &[model],
     );
+    // Resolve the frozen route before inspecting the encoded body.
+    // 先解析冻结线路，再检查请求体。
     let route = runtime
-        .resolve_connection_model_selection(&config, "fixture", "openai", "gpt-6.2-astra")
+        .resolve_connection_model_selection(&config, "fixture", "openai", model)
         .unwrap()
         .route;
     assert_eq!(route.entry.base_url, crate::OPENAI_CHATGPT_PLAN_BASE_URL);
@@ -376,7 +430,7 @@ fn chatgpt_plan_projects_stateless_responses_and_no_image_generation() {
         Arc::new(ProtocolRegistry::first_batch().unwrap()),
     );
     let mut request = minimal_request();
-    request.model_id = "gpt-6.2-astra".into();
+    request.model_id = model.into();
     request
         .messages
         .insert(0, message(MessageRole::System, "fixed-system"));
@@ -404,8 +458,8 @@ fn chatgpt_plan_projects_stateless_responses_and_no_image_generation() {
 /// 验证套餐发现的模型公开已声明的输入模态，并将附件序列化为内联输入。
 #[test]
 fn chatgpt_plan_discovery_enables_declared_image_and_file_inputs() {
-    // Discovery includes the affected older models, the existing GPT-6.2 rules and one unrecognized model.
-    // 发现包含受影响的旧模型、现有 GPT-6.2 规则和一个未知模型。
+    // Cover the declared plan models and one unrecognized model.
+    // 覆盖已声明的套餐模型和一个未知模型。
     let models = [
         "gpt-5.6-sol",
         "gpt-5.6-terra",
@@ -417,6 +471,7 @@ fn chatgpt_plan_discovery_enables_declared_image_and_file_inputs() {
         "gpt-6.1-terra",
         "gpt-6.2-sol",
         "gpt-6.2-astra",
+        "gpt-6.3-astra",
     ];
     // An account-visible ID alone carries no evidence about additional modalities.
     // 账号可见的 ID 本身不提供额外模态的证据。
@@ -475,6 +530,13 @@ fn chatgpt_plan_discovery_enables_declared_image_and_file_inputs() {
         let selected = runtime
             .resolve_connection_model_selection(&config, "fixture", "openai", model)
             .unwrap();
+        assert!(
+            !selected
+                .model
+                .capabilities
+                .input_resources
+                .contains(&ResourceKind::Audio)
+        );
         for kind in [ResourceKind::Image, ResourceKind::File] {
             assert!(
                 selected.model.capabilities.input_resources.contains(&kind),

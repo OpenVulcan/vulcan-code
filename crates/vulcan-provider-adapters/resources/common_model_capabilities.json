@@ -1815,6 +1815,32 @@
       ]
     },
     {
+      "key": "gpt-6.3-astra",
+      "aliases": [
+        "openai: gpt-6.3 astra"
+      ],
+      "context_window": 1050000,
+      "input_modalities": [
+        "audio",
+        "file",
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 128000,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "low",
+        "medium",
+        "high",
+        "xhigh",
+        "max"
+      ]
+    },
+    {
       "key": "gpt-image-2",
       "aliases": [
         "openai: gpt image 2"

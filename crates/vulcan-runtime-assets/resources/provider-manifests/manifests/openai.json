@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "openai",
-  "revision": 36,
-  "published_at": "2026-12-08T08:01:47Z",
+  "revision": 37,
+  "published_at": "2026-12-12T06:00:28Z",
   "engine_contract": {
     "minimum_manifest_engine": 6,
     "required_protocol_profiles": [
@@ -415,6 +415,22 @@
       "provenance_ref": "https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations"
     },
     {
+      "rule_id": "chatgpt-plan-gpt-6-3-astra",
+      "scope": {
+        "service_entry_ids": ["chatgpt-plan"],
+        "credential_profile_ids": ["chatgpt-oauth"]
+      },
+      "matcher": {"kind": "exact", "value": "gpt-6.3-astra"},
+      "core_model_ref": "gpt-6.3-astra",
+      "selected_protocol": "openai-responses.v1",
+      "responses_developer_prefix": true,
+      "capabilities": {
+        "input_resources": ["file", "image"],
+        "evidence_revision": "openai.chatgpt-plan.gpt-6.3.20261212"
+      },
+      "provenance_ref": "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference"
+    },
+    {
       "rule_id": "public-api-gpt-5-6-sol",
       "display_name": "GPT-5.6 Sol",
       "scope": {
@@ -509,6 +525,31 @@
         }
       },
       "provenance_ref": "builtin:openai.public-api.user-declaration.20261029"
+    },
+    {
+      "rule_id": "public-api-gpt-6-3-astra",
+      "display_name": "GPT-6.3 Astra",
+      "scope": {
+        "service_entry_ids": ["public-api"],
+        "credential_profile_ids": ["api-key"]
+      },
+      "matcher": {"kind": "exact", "value": "gpt-6.3-astra"},
+      "core_model_ref": "gpt-6.3-astra",
+      "supported_protocols": ["openai-responses.v1"],
+      "selected_protocol": "openai-responses.v1",
+      "responses_developer_prefix": true,
+      "capabilities": {
+        "input_resources": ["file", "image"],
+        "provider_native_tools": [],
+        "evidence_revision": "openai.public-api.gpt-6.3.20261212"
+      },
+      "protocol_capabilities": {
+        "openai-responses.v1": {
+          "structured_output": "json_schema",
+          "evidence_revision": "openai.public-api.gpt-6.3.20261212"
+        }
+      },
+      "provenance_ref": "https://developers.openai.com/api/docs/models/gpt-6.3-astra"
     },
     {
       "rule_id": "public-api-gpt-6-2-sol",
@@ -1082,6 +1123,51 @@
       "scope": {"service_entry_ids": ["codex-subscription"]}
     },
     {
+      "rule_id": "codex-gpt-6-3-astra",
+      "display_name": "GPT-6.3 Astra",
+      "matcher": {"kind": "exact", "value": "gpt-6.3-astra"},
+      "core_model_ref": "gpt-6.3-astra",
+      "supported_protocols": ["openai-codex-responses.v1"],
+      "selected_protocol": "openai-codex-responses.v1",
+      "codex_behavior": {
+        "wire_dialect": "lite",
+        "apply_patch_tool_type": "freeform",
+        "shell_type": "shell_command",
+        "web_search_tool_type": "text_and_image",
+        "supports_search_tool": true,
+        "experimental_supported_tools": [
+          "request_user_input_async",
+          "send_message_to_user_async",
+          "clock",
+          "literature_search_query",
+          "multi_agent_v2_in_code_mode"
+        ],
+        "supports_parallel_tool_calls": true,
+        "supports_image_detail_original": true,
+        "supports_verbosity": true,
+        "default_verbosity": "low",
+        "multi_agent_version": "v2",
+        "multi_agent_reasoning_effort": "xhigh",
+        "include_skills_usage_instructions": false,
+        "include_apps_usage_instructions": false,
+        "include_plugin_usage_instructions": false,
+        "node_repl_disabled": false,
+        "node_repl_auto_review_required": true,
+        "requires_sandboxed_review": false,
+        "comp_hash": "3000",
+        "tool_output_truncation": {"mode": "tokens", "limit": 10000},
+        "supports_experimental_context": false
+      },
+      "capabilities": {
+        "input_resources": ["image"],
+        "provider_native_tools": [],
+        "evidence_revision": "openai.codex.cc02805fc5",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]
+      },
+      "scope": {"service_entry_ids": ["codex-subscription"]},
+      "provenance_ref": "https://github.com/openai/codex/blob/cc02805fc5bdf6690c3aae14678d5785c55909f8/codex-rs/models-manager/models.json"
+    },
+    {
       "rule_id": "codex-gpt-6-2-sol",
       "display_name": "GPT-6.2 Sol",
       "matcher": {
@@ -1249,6 +1335,45 @@
         "evidence_revision": "openai.codex.models.v1"
       },
       "scope": {"service_entry_ids": ["codex-subscription"]}
+    },
+    {
+      "rule_id": "codex-gpt-6-1-terra",
+      "display_name": "GPT-6.1 Terra",
+      "matcher": {"kind": "exact", "value": "gpt-6.1-terra"},
+      "core_model_ref": "gpt-6.1-terra",
+      "supported_protocols": ["openai-codex-responses.v1"],
+      "selected_protocol": "openai-codex-responses.v1",
+      "codex_behavior": {
+        "wire_dialect": "lite",
+        "apply_patch_tool_type": "freeform",
+        "shell_type": "shell_command",
+        "web_search_tool_type": "text_and_image",
+        "supports_search_tool": true,
+        "experimental_supported_tools": ["send_user_message_async", "clock"],
+        "supports_parallel_tool_calls": true,
+        "supports_image_detail_original": true,
+        "supports_verbosity": true,
+        "default_verbosity": "low",
+        "multi_agent_version": "v2",
+        "multi_agent_reasoning_effort": "xhigh",
+        "include_skills_usage_instructions": false,
+        "include_apps_usage_instructions": false,
+        "include_plugin_usage_instructions": false,
+        "node_repl_disabled": false,
+        "node_repl_auto_review_required": true,
+        "requires_sandboxed_review": false,
+        "comp_hash": "3000",
+        "tool_output_truncation": {"mode": "tokens", "limit": 10000},
+        "supports_experimental_context": false
+      },
+      "capabilities": {
+        "input_resources": ["image"],
+        "provider_native_tools": [],
+        "evidence_revision": "openai.codex.cc02805fc5",
+        "reasoning_efforts": ["low", "medium", "high", "xhigh", "max", "ultra"]
+      },
+      "scope": {"service_entry_ids": ["codex-subscription"]},
+      "provenance_ref": "https://github.com/openai/codex/blob/cc02805fc5bdf6690c3aae14678d5785c55909f8/codex-rs/models-manager/models.json"
     },
     {
       "rule_id": "codex-gpt-6-sol",
@@ -4931,6 +5056,18 @@
       {
         "url": "https://developers.openai.com/siwc/token-sharing-open-source/preview-limitations",
         "note": "Official ChatGPT Plan HTTP Responses contract and preview capability restrictions."
+      },
+      {
+        "url": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
+        "note": "The API catalog returned gpt-6.3-astra. Responses supports structured outputs. The host Responses encoder currently accepts image and file attachments."
+      },
+      {
+        "url": "https://github.com/openai/codex/blob/cc02805fc5bdf6690c3aae14678d5785c55909f8/codex-rs/models-manager/models.json",
+        "note": "Codex lists GPT-6.3 Astra and GPT-6.1 Terra with Responses Lite. The host supports fixed efforts through ultra and the native image input path."
+      },
+      {
+        "url": "https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference",
+        "note": "ChatGPT Plan uses visible account models and stateless streaming Responses. The host exposes image and file attachments on this route."
       },
       {
         "url": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",

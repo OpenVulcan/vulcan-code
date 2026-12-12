@@ -17,6 +17,7 @@
 | 6 | `gpt-6-astra`、`gpt-6-sol`、`gpt-6-luna` |
 | 6.1 | `gpt-6.1-sol`、`gpt-6.1-terra` |
 | 6.2 | `gpt-6.2-sol`、`gpt-6.2-astra` |
+| 6.3 | `gpt-6.3-astra` |
 
 上述模型按用户明确要求统一为标准 Responses、文件和图片输入、文本输出、1,050,000 上下文、128,000
 最大输出，以及 `low / medium / high / xhigh / max` 思考档位。Sol 的官方资料确认窗口、输出和档位；
@@ -28,6 +29,24 @@
 
 本次认证目录查询返回 130 个条目，所有记录只有标识、对象类型、创建时间、归属和停用日期。官方目录
 不提供窗口、输出上限或模态，不能直接把全部条目当成对话模型。单模型详情查询也未提供更多能力字段。
+
+### GPT-6.3 Astra 的三条线路
+
+2026-12-12 通过 API Key 查询官方模型目录，确认返回 `gpt-6.3-astra`。
+[官方模型卡](https://developers.openai.com/api/docs/models/gpt-6.3-astra) 给出的总窗口为
+1,050,000，最大输入为 922,000，最大输出为 128,000。固定档位为
+`low / medium / high / xhigh / max`。公开 API 支持结构化输出。
+API Key 与 [ChatGPT 套餐](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference)
+使用标准 Responses，固定指令置于首条 developer 消息。套餐可见性取自当前账号的在线目录。
+
+[Codex 源码目录](https://github.com/openai/codex/blob/cc02805fc5bdf6690c3aae14678d5785c55909f8/codex-rs/models-manager/models.json)
+将 Astra 的最低客户端版本设为 0.177.0。本机 0.177.1 的账号目录列出了 Astra 和
+`gpt-6.1-terra`，两者使用 Responses Lite，默认窗口分别为 272,000 和 500,000，
+扩展上限均为 872,000。运行时使用发现窗口。Codex 另支持 `ultra` 档。
+更新发现版本或 Codex 行为声明时需重新核对这两个目录。
+
+核心目录记录 Astra 的音频输入能力。当前宿主 Responses 编码器仅能发送图片和文件，
+Codex 原生线路仅开放图片。Persistent 需要独立控制流程，未列入固定思考档位。
 
 ### GPT-6.2 的 API 与 Codex 订阅
 
