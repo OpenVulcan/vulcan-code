@@ -3,6 +3,7 @@
 
 use super::*;
 mod benchmark;
+mod crash;
 use vulcan_agent_runtime::agent_runtime::task_runtime::TaskV1ExecutionFacts;
 use vulcan_session_core::v1::collaboration::{CollaborationExecutionId, ReserveChildTaskInput};
 

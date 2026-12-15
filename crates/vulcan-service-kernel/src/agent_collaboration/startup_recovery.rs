@@ -129,7 +129,8 @@ async fn recover_indexed_collaboration_owned(
                 // Native unfinished reservations require source inspection even without message outbox work.
                 // 即使没有消息出站待办，原生未结算预留也要求检查来源。
                 let native_pending = node.parent.as_ref().is_some_and(|(_, records)| records.iter()
-                    .any(|record| record.state != vulcan_session_core::v1::collaboration::CollaborationChildTaskState::Terminal));
+                    .any(|record| record.state != vulcan_session_core::v1::collaboration::CollaborationChildTaskState::Terminal
+                        || (node.snapshot.has_open_turn && native_results::stopped_without_receipt(record))));
                 if !needs_delivery_recovery(&node.snapshot.collaboration) && !native_pending {
                     continue;
                 }
@@ -160,10 +161,7 @@ async fn recover_indexed_collaboration_owned(
                             parent.clone(), handle.clone(), records.clone(),
                         ).await {
                             failures.push(format!("session {session_id} native results: {error}"));
-                        }
-                        // Keep the native preparation state off the discovery caller's stack.
-                        // 将原生准备状态移出发现调用链的栈空间。
-                        if let Err(error) = Box::pin(native_execution::recover(
+                        } else if let Err(error) = Box::pin(native_execution::recover(
                             app, state, registry, parent, handle.clone(), records.clone(),
                         )).await {
                             failures.push(format!("session {session_id} native execution: {error}"));

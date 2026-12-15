@@ -71,6 +71,9 @@ const EMBEDDED_TASK_BUCKET: &str = "task";
 /// 此快照用于定位待办；修改前调用方必须校验规范文档。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionV1CollaborationRecoverySnapshot {
+    /// Selection hint only. Recheck the original root before closing an unfinished source.
+    /// 仅供筛选，闭合未完成来源前仍要复核原始根输入。
+    pub has_open_turn: bool,
     /// Physical generation read together with the collaboration records.
     /// 与协作记录一起读取的物理代次。
     pub segment_generation: u64,
@@ -379,6 +382,7 @@ impl SessionV1StorageLocator {
             )
         })?;
         Ok(SessionV1CollaborationRecoverySnapshot {
+            has_open_turn: metadata.open_turn_start_seq.is_some(),
             segment_generation: metadata.segment_generation,
             collaboration: metadata.collaboration.state,
         })
@@ -1808,21 +1812,7 @@ pub fn create_session_v1_storage_fixture(
     session_id: &str,
     updated_at_ms: i64,
 ) -> Result<SessionV1StorageLocator, String> {
-    let row = SessionIndexV1Row {
-        session_id: session_id.to_string(),
-        project_id: "v1-test-project".to_string(),
-        project_tag: "v1-test-project".to_string(),
-        storage_partition: SESSION_V1_STORAGE_PARTITION.to_string(),
-        relative_path: compose_relative_path("v1-test-project", "1970-01-01", session_id)
-            .map_err(|error| format!("Failed to compose V1 test locator: {error}"))?,
-        title: "V1 persistence test session".to_string(),
-        created_at_ms: updated_at_ms,
-        updated_at_ms,
-        archived_at_ms: None,
-        unread: 0,
-    };
-    let locator = storage_locator_from_row(data_root, row)
-        .map_err(|error| format!("Failed to construct V1 test locator: {error}"))?;
+    let locator = SessionV1StorageLocator::for_test_fixture(data_root, session_id, updated_at_ms)?;
     let metadata = MetadataDocument::new(
         session_id,
         "v1-test-project",
@@ -1845,6 +1835,33 @@ pub fn create_session_v1_storage_fixture(
     )
     .map_err(|error| format!("Failed to publish V1 test session: {error}"))?;
     Ok(locator)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl SessionV1StorageLocator {
+    /// Reopen the deterministic test layout in a worker without claiming the host's SQLite lock.
+    /// 工作进程通过固定测试布局重新定位会话，不争用宿主的 SQLite 锁。
+    pub fn for_test_fixture(
+        data_root: &Path,
+        session_id: &str,
+        updated_at_ms: i64,
+    ) -> Result<Self, String> {
+        let row = SessionIndexV1Row {
+            session_id: session_id.to_string(),
+            project_id: "v1-test-project".to_string(),
+            project_tag: "v1-test-project".to_string(),
+            storage_partition: SESSION_V1_STORAGE_PARTITION.to_string(),
+            relative_path: compose_relative_path("v1-test-project", "1970-01-01", session_id)
+                .map_err(|error| format!("Failed to compose V1 test locator: {error}"))?,
+            title: "V1 persistence test session".to_string(),
+            created_at_ms: updated_at_ms,
+            updated_at_ms,
+            archived_at_ms: None,
+            unread: 0,
+        };
+        storage_locator_from_row(data_root, row)
+            .map_err(|error| format!("Failed to construct V1 test locator: {error}"))
+    }
 }
 
 /// Builds one deterministic embedded TaskSession locator from an exact parent locator.
@@ -2028,6 +2045,7 @@ mod tests {
         assert_eq!(
             locator.read_collaboration_recovery_snapshot().unwrap(),
             super::SessionV1CollaborationRecoverySnapshot {
+                has_open_turn: metadata.open_turn_start_seq.is_some(),
                 segment_generation: metadata.segment_generation,
                 collaboration: metadata.collaboration.state.clone(),
             }

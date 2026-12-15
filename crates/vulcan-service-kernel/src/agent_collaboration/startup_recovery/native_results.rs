@@ -173,6 +173,21 @@ pub(in crate::agent_collaboration) async fn recover_terminal_returns(
                     ));
                 }
                 if current.state == CollaborationChildTaskState::Terminal {
+                    // The parent can fail or stop before the child observes cancellation.
+                    // 父回合失败或停止时，子会话可能还没收到取消。
+                    if stopped_without_receipt(&current)
+                        && parent
+                            .read_resident_durable(|doc| {
+                                doc.active_turn().is_none_or(|turn| {
+                                    turn.closed || turn.turn_id != current.parent_turn_id
+                                })
+                            })
+                            .map_err(|e| e.to_string())?
+                        && !has_live_child_owner(&state, &child)?
+                        && recover_explicit_stop(&parent, &child, &current)?
+                    {
+                        repaired += 1;
+                    }
                     continue;
                 }
                 // A whole-tree stop may have persisted before its descendant control writes.
@@ -192,6 +207,9 @@ pub(in crate::agent_collaboration) async fn recover_terminal_returns(
                     &current.execution_id,
                     now_ms()?,
                 )? {
+                    if !has_live_child_owner(&state, &child)? {
+                        recover_explicit_stop(&parent, &child, &current)?;
+                    }
                     repaired += 1;
                     continue;
                 }
@@ -349,26 +367,42 @@ fn stopped_child_has_no_live_owner(
     if !explicitly_stopped {
         return Ok(false);
     }
+    Ok(!has_live_child_owner(state, child)?)
+}
+
+pub(super) fn stopped_without_receipt(record: &CollaborationChildTaskRecord) -> bool {
+    record.terminal_outcome
+        == Some(
+            vulcan_session_core::v1::collaboration::CollaborationChildTaskTerminalOutcome::Stopped,
+        )
+        && record.non_success_result.is_none()
+}
+
+fn has_live_child_owner(
+    state: &SharedServiceBridgeState,
+    child: &SessionHandle,
+) -> Result<bool, String> {
     // A process-local owner is still responsible for its true terminal outcome.
     // 进程内所有者仍负责其真实终态结果。
     let runtime = {
         // Do not retain the service lock while consulting the task runtime.
         // 查询任务运行时期间不保留服务锁。
         let guard = state.lock().map_err(|error| error.to_string())?;
-        if guard
-            .detached_subagent_task_listeners
-            .contains_key(&child.session_id())
+        if guard.active_stream_tasks.contains_key(&child.session_id())
+            || guard
+                .detached_subagent_task_listeners
+                .contains_key(&child.session_id())
         {
-            return Ok(false);
+            return Ok(true);
         }
         guard.agent_runtime.clone()
     };
     if let Some(runtime) = runtime
         && runtime.task_runtime.is_task_running(child.session_id())?
     {
-        return Ok(false);
+        return Ok(true);
     }
-    Ok(true)
+    Ok(false)
 }
 
 /// Cancels an unpublished successor without closing or rewriting its predecessor.
@@ -469,6 +503,19 @@ fn recover_explicit_stop(
 ) -> Result<bool, String> {
     // Retain source identity even when stop intent was recorded only on an ancestor.
     // 即使停止意图只记录于祖先，也保持来源身份。
+    let stopped_original = child
+        .read_resident_durable(|document| {
+            if document.segment_generation() != record.child.segment_generation
+                || document.metadata.session_id != record.child.session_id
+            {
+                return Err(String::from("Stopped child scope changed."));
+            }
+            Ok(document.active_turn().is_some_and(|turn| !turn.closed))
+        })
+        .map_err(|error| error.to_string())??;
+    if !stopped_original {
+        return Ok(false);
+    }
     let stopped_original = child
         .read_full_durable(|document| {
             // Only the original open root can be closed; a later question or task is unrelated.
