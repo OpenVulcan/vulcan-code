@@ -5,6 +5,31 @@ use super::*;
 use crate::UpstreamProtocol;
 use serde_json::json;
 
+#[test]
+fn chat_stream_merges_provisional_counters_without_double_counting() {
+    let protocol = UpstreamProtocol::OpenAiChatCompletions;
+    let first = json!({"choices":[{"delta":{"reasoning_content":"a"}}],
+        "usage":{"prompt_tokens":298292,"completion_tokens":1,"total_tokens":298293,
+            "completion_tokens_details":{"reasoning_tokens":1}}});
+    let finish = json!({"choices":[{"finish_reason":"stop","delta":{}}],
+        "usage":{"completion_tokens":4,"total_tokens":298296}});
+    let last = json!({"choices":[],"usage":{"prompt_tokens":298292,"completion_tokens":5,
+        "total_tokens":298297,"prompt_tokens_details":{"cached_tokens":100}}});
+    let usage = extract_usage(
+        protocol,
+        UsageRecordKind::SseEvent,
+        &[first.clone(), first, finish, last.clone()],
+    );
+    assert_eq!(count(usage.input_tokens), Some(298292));
+    assert_eq!(count(usage.output_tokens), Some(5));
+    assert_eq!(count(usage.reasoning_tokens), Some(1));
+    assert_eq!(count(usage.total_tokens), Some(298297));
+    assert_eq!(count(usage.cache_read_tokens), Some(100));
+    assert_eq!(usage.update_kind, UsageUpdateKind::Snapshot);
+    let body = extract_usage(protocol, UsageRecordKind::JsonBody, &[last]);
+    assert_eq!(body.update_kind, UsageUpdateKind::Final);
+}
+
 /// Extract records with the production profiles and return their merged canonical usage.
 /// 使用生产 Profile 提取记录，并返回合并后的统一用量。
 /// `protocol` selects the wire contract; `kind` and `records` describe transport records.

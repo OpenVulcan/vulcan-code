@@ -7,6 +7,60 @@ use vulcan_ai_contract::AiStreamStateMachine;
 use vulcan_ai_contract::{UsageValue, UsageValueSource};
 use vulcan_llm_core::UsageField;
 
+// Exercise every bundled untagged Chat usage profile, including model-level overrides.
+// 遍历随包的无终态类型 Chat 用量配置，包括模型级覆盖。
+#[test]
+fn chat_usage_can_change_until_the_stream_ends_across_providers() {
+    let mut covered = 0;
+    for manifest in crate::provider_manifest::load_bundled_resolved_manifests().values() {
+        for profile in manifest
+            .usage_profiles
+            .iter()
+            .filter_map(|item| item.payload.as_ref())
+        {
+            if profile.record_kind != UsageRecordKind::SseEvent
+                || profile.event_type_pointer.is_some()
+                || profile.required_pointer.as_deref() != Some("/usage")
+                || !profile.bindings.iter().any(|binding| {
+                    binding
+                        .pointers
+                        .iter()
+                        .any(|p| p == "/usage/completion_tokens")
+                })
+            {
+                continue;
+            }
+            let mut acc = UsageAccumulator::default();
+            for tokens in [1, 1, 6, 8] {
+                let frame = json!({"id":"chat-test","model":"test","choices":[],
+                    "usage":{"prompt_tokens":20,"completion_tokens":tokens,"total_tokens":20+tokens}});
+                extract_profiled_usage_value_events(
+                    std::slice::from_ref(profile),
+                    UsageRecordKind::SseEvent,
+                    &frame,
+                    &mut acc,
+                )
+                .unwrap_or_else(|error| panic!("{}: {error:?}", profile.profile_id));
+                assert_eq!(
+                    acc.usage().output_tokens,
+                    UsageValue::Known {
+                        value: tokens,
+                        source: UsageValueSource::Reported
+                    },
+                    "{}",
+                    profile.profile_id
+                );
+                assert!(!acc.is_final(), "{}", profile.profile_id);
+            }
+            covered += 1;
+        }
+    }
+    assert!(
+        covered > 0,
+        "Check whether the Chat usage profile contract has changed"
+    );
+}
+
 /// Verifies raw usage is retained but cannot precede the normalized response start.
 /// 验证原始用量会被保留但不能先于规范化响应开始事件。
 #[test]

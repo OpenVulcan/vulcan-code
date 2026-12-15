@@ -622,11 +622,14 @@ fn chat_usage_profiles() -> Vec<UsageExtractionProfile> {
             bindings: bindings.clone(),
             derivations: vec![UsageDerivation::UncachedInputFromInputMinusCacheRead],
         },
+        // Chat chunks have no terminal usage event. Even a finish_reason chunk can
+        // precede a corrected usage-only chunk; [DONE] closes the physical attempt.
+        // Chat 用量帧没有终态标记，结束原因帧之后仍可补报用量，物理请求由 [DONE] 收尾。
         UsageExtractionProfile {
             profile_id: String::from("openai.chat.sse.usage.v1"),
-            revision: 2,
+            revision: 3,
             record_kind: UsageRecordKind::SseEvent,
-            update_kind: UsageUpdateKind::Final,
+            update_kind: UsageUpdateKind::Snapshot,
             event_type_pointer: None,
             event_type_value: None,
             required_pointer: Some(String::from("/usage")),

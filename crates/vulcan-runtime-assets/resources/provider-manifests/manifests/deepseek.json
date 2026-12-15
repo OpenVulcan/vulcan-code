@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "deepseek",
-  "revision": 20,
-  "published_at": "2026-11-08T06:25:07Z",
+  "revision": 21,
+  "published_at": "2026-12-15T14:24:22Z",
   "engine_contract": {
     "minimum_manifest_engine": 1,
     "required_protocol_profiles": [
@@ -378,9 +378,9 @@
       "description": "Migrated legacy provider usage extraction (stage 7)",
       "payload": {
         "profile_id": "deepseek.chat.sse.usage.v1",
-        "revision": 1,
+        "revision": 2,
         "record_kind": "sse_event",
-        "update_kind": "final",
+        "update_kind": "snapshot",
         "required_pointer": "/usage",
         "bindings": [
           {

@@ -242,7 +242,7 @@ OAuth 测试保留双端点读取及余额失败时整体失败的行为。
 - 七条线路均用真实 Key 收到正文。容量和模态来自实时目录，`hy4-flash` 采用明确公布的 `limit.input`，Qwen4 Max 采用已核实的原厂输入上限。`json_schema` 测试填入仅在 Schema 中声明的枚举值。MiniMax M4 忽略两种 `response_format`，由宿主按 `unsupported` 投影。
 - 用内联文件实测读取内容。六个已声明图片输入的新模型均识别了 PNG 色块，`glm-5.4` 读出 PDF 内的测试码，`step-5` 和 `qwen4-max` 分别通过 Chat 的 `video_url` 和 Messages 的 `video` 块识别了同一段 MP4。
 - `longcat-2.5` 使用 `thinking.type` 开关。实测 `disabled` 清除思考输出，`enabled` 返回思考内容。`hy4-flash` 通过显式 `reasoning_effort` 验证 `none` 与 `high`。`qwen4-max` 通过 Messages 验证关闭思考、adaptive thinking 和 `output_config.effort`。Go 目录只确认 `step-5` 支持思考，非法强度标签也返回成功，因此仅声明常开。
-- `step-5` SSE 在正文及结束原因帧中可先报告零用量，随后在 `choices: []` 帧报告最终计数。该模型的流式用量按快照读取，非流式复用原有 JSON 用量配置。回归样本验证末尾实际计数可以覆盖中途零值。
+- `step-5` SSE 在正文及结束原因帧中可先报告零用量，随后在 `choices: []` 帧报告最终计数。Go 的 Chat Completions 线路共用快照解析，非流式保留原有 JSON 用量配置。回归覆盖中途零值被末尾实际计数覆盖，以及首个推理 Token 已报告非零计数、后续正文继续更新的场景。
 - 实时目录已移除 `beam-free`、`crouton-alpha-free`、`glm-5.2`、`kimi-k2.7-code`、`longcat-2.0`、`step-5-preview`。Vulcan Code 同步移除这六条套餐模型规则。官方另列出 [Beam Contributor 的工作区隐私设置与地区要求](https://opencode.ai/docs/console/go/#enable-restricted-models)。
 
 ## 2026-12-11 目录与上限同步

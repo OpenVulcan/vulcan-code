@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "opencode-go",
-  "revision": 19,
-  "published_at": "2026-12-11T10:59:52Z",
+  "revision": 20,
+  "published_at": "2026-12-15T14:24:22Z",
   "engine_contract": {
     "minimum_manifest_engine": 1,
     "required_protocol_profiles": [
@@ -1252,11 +1252,7 @@
           "structured_output": "json_schema",
           "evidence_revision": "opencode-go.live-catalog.2026-12-04"
         }
-      },
-      "usage_profile_refs": [
-        "opencode-go.chat.body.v1",
-        "opencode-go.chat.sse.cumulative.v1"
-      ]
+      }
     },
     {
       "rule_id": "muse-ember-1.1-free",
@@ -1389,70 +1385,7 @@
       "description": "OpenCode Go Chat SSE usage extraction",
       "payload": {
         "profile_id": "opencode-go.chat.sse.usage.v1",
-        "revision": 1,
-        "record_kind": "sse_event",
-        "update_kind": "final",
-        "required_pointer": "/usage",
-        "bindings": [
-          {
-            "field": "input_tokens",
-            "pointers": [
-              "/usage/prompt_tokens"
-            ],
-            "encoding": "unsigned_integer"
-          },
-          {
-            "field": "cache_read_tokens",
-            "pointers": [
-              "/usage/prompt_tokens_details/cached_tokens"
-            ],
-            "encoding": "unsigned_integer"
-          },
-          {
-            "field": "output_tokens",
-            "pointers": [
-              "/usage/completion_tokens"
-            ],
-            "encoding": "unsigned_integer"
-          },
-          {
-            "field": "reasoning_tokens",
-            "pointers": [
-              "/usage/completion_tokens_details/reasoning_tokens"
-            ],
-            "encoding": "unsigned_integer"
-          },
-          {
-            "field": "total_tokens",
-            "pointers": [
-              "/usage/total_tokens"
-            ],
-            "encoding": "unsigned_integer"
-          },
-          {
-            "field": "response_model",
-            "pointers": [
-              "/model"
-            ],
-            "encoding": "string"
-          },
-          {
-            "field": "response_id",
-            "pointers": [
-              "/id"
-            ],
-            "encoding": "string"
-          }
-        ],
-        "derivations": []
-      }
-    },
-    {
-      "profile_id": "opencode-go.chat.sse.cumulative.v1",
-      "description": "Read Chat streaming usage as cumulative snapshots for models that report provisional counts.",
-      "payload": {
-        "profile_id": "opencode-go.chat.sse.cumulative.v1",
-        "revision": 1,
+        "revision": 2,
         "record_kind": "sse_event",
         "update_kind": "snapshot",
         "required_pointer": "/usage",

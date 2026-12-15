@@ -61,6 +61,15 @@ fn records(profile: &str) -> Vec<Value> {
 /// Execute one isolated loopback response on `client` for `profile`; return merged public usage.
 /// 在 `client` 上执行 `profile` 的独立环回响应，返回合并后的公共用量。
 async fn execute_usage(client: &ProviderExecutionClient, profile: &str) -> RequestUsage {
+    execute_records(client, profile, None, records(profile)).await
+}
+
+async fn execute_records(
+    client: &ProviderExecutionClient,
+    profile: &str,
+    chat_route: Option<(&str, &str)>,
+    frames: Vec<Value>,
+) -> RequestUsage {
     // Only this local listener receives the synthetic request and credential.
     // 只有此本地监听器接收合成请求与测试凭据。
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -69,10 +78,13 @@ async fn execute_usage(client: &ProviderExecutionClient, profile: &str) -> Reque
     let address = listener.local_addr().unwrap();
     // Preserve independent SSE frames so production framing and partial merging are exercised.
     // 保留独立 SSE 帧，从而覆盖生产分帧与局部合并逻辑。
-    let body = records(profile)
+    let mut body = frames
         .into_iter()
         .map(|record| format!("data: {record}\n\n"))
         .collect::<String>();
+    if profile == OPENAI_CHAT_PROFILE_ID {
+        body.push_str("data: [DONE]\n\n");
+    }
     // Serve one bounded response and join the task before this fixture returns.
     // 提供一条有界响应，并在样例返回前等待服务任务结束。
     let server = tokio::spawn(async move {
@@ -96,6 +108,7 @@ async fn execute_usage(client: &ProviderExecutionClient, profile: &str) -> Reque
         }
         GOOGLE_CODE_ASSIST_PROFILE_ID => ("google", "code-assist"),
         ANTHROPIC_MESSAGES_PROFILE_ID => ("anthropic", "public-api"),
+        OPENAI_CHAT_PROFILE_ID => chat_route.unwrap_or(("openai", "public-api")),
         _ => ("openai", "public-api"),
     };
     // Keep manifest protocol defaults while overriding only the destination with the local fixture.
@@ -138,10 +151,12 @@ async fn execute_usage(client: &ProviderExecutionClient, profile: &str) -> Reque
     let mut usage = RequestUsage::default();
     let mut starts = 0;
     let mut completes = 0;
+    let mut text = String::new();
     while let Some(event) = stream.next().await {
         match event.unwrap_or_else(|error| panic!("{profile}: {error:?}")) {
             AiStreamEvent::ResponseStarted { .. } => starts += 1,
             AiStreamEvent::ResponseCompleted => completes += 1,
+            AiStreamEvent::ResponseTextDelta { delta, .. } => text.push_str(&delta),
             AiStreamEvent::UsageUpdated { usage: update } => {
                 assert_eq!(starts, 1, "usage must follow the response start");
                 usage.merge_update(*update);
@@ -151,7 +166,41 @@ async fn execute_usage(client: &ProviderExecutionClient, profile: &str) -> Reque
     }
     server.await.unwrap();
     assert_eq!((starts, completes), (1, 1), "{profile}");
+    if profile == OPENAI_CHAT_PROFILE_ID {
+        assert_eq!(text, "OK");
+    }
     usage
+}
+
+// The first usage object can arrive with the very first reasoning token.
+// 第一个推理 Token 即可携带用量，结束帧之后还可补报最终计数。
+#[tokio::test]
+async fn chat_stream_usage_does_not_interrupt_text_after_reasoning() {
+    let client = ProviderExecutionClient::new(
+        reqwest::Client::new(),
+        Arc::new(ProtocolRegistry::first_batch().unwrap()),
+    );
+    for route in [None, Some(("opencode-go", "go-api"))] {
+        let frames = vec![
+            json!({"id":"chat","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"a"},"finish_reason":null}],"usage":{"prompt_tokens":298292,"completion_tokens":1,"completion_tokens_details":{"reasoning_tokens":1},"total_tokens":298293}}),
+            json!({"id":"chat","choices":[{"index":0,"delta":{"content":"O"},"finish_reason":null}],"usage":{"prompt_tokens":298292,"completion_tokens":2,"total_tokens":298294}}),
+            json!({"id":"chat","choices":[{"index":0,"delta":{"content":"K"},"finish_reason":"stop"}],"usage":{"prompt_tokens":298292,"completion_tokens":2,"total_tokens":298294}}),
+            json!({"id":"chat","choices":[],"usage":{"prompt_tokens":298292,"completion_tokens":3,"total_tokens":298295}}),
+        ];
+        let usage = execute_records(&client, OPENAI_CHAT_PROFILE_ID, route, frames).await;
+        assert!(matches!(
+            usage.output_tokens,
+            UsageValue::Known { value: 3, .. }
+        ));
+        assert!(matches!(
+            usage.reasoning_tokens,
+            UsageValue::Known { value: 1, .. }
+        ));
+        assert!(matches!(
+            usage.total_tokens,
+            UsageValue::Known { value: 298295, .. }
+        ));
+    }
 }
 
 /// Switching protocols on one client cannot retain another request's cache or thinking semantics.

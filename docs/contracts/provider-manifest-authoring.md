@@ -611,8 +611,11 @@ Responses 摘要块变化）之前插入空行；同一请求一旦出现非空�
 4. fixture 同时断言规范化统计与 provenance；
 5. 若供应商不同模型返回不同字段，分别用 Exact 规则引用不同 Profile。
 
-已取证的逐帧累计 Usage 必须声明为 `snapshot`，避免第一条统计提前冻结终态；不能把累计值声明为
-`delta` 后逐帧相加。入口与模型作用域示例见 [Step Plan 用量证据](providers/stepfun-usage-evidence.md)。
+Chat Completions SSE 中没有独立终态事件约束的 `/usage` 按 `snapshot` 读取。首个推理帧、
+正文、结束原因帧均可能携带累计值，结束原因之后还可能有 `choices: []` 统计帧。
+只上报一次的线路也适用此规则。不能逐帧相加，不能用第一次上报冻结整次请求。
+非流式 JSON 与明确的终态事件（如 `response.completed`）保留 `final` 的冲突校验。
+入口与模型作用域示例见 [Step Plan 用量证据](providers/stepfun-usage-evidence.md)。
 
 用量提取与累计的实现权威是 `vulcan-llm-core/src/usage.rs`。修改用量字段、派生项或上游协议修订时，
 必须同时复核这里的口径和回归测试。传输层先合并一次物理请求的原始分量，再按已声明的依赖顺序

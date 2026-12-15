@@ -116,8 +116,8 @@ fn step5_cumulative_usage_does_not_freeze_on_first_chunk() {
             [25, 141, 166, 0, 132],
         ),
     ] {
-        // The model-level Go override must replace the compiled Chat route's final usage profile.
-        // Go 的模型级配置必须替换已编译 Chat 线路的最终用量配置。
+        // Go and Step Plan both inherit cumulative accounting from their Chat route.
+        // Go 和 Step Plan 均从 Chat 线路继承累计用量策略。
         let manifest = manifests
             .get(provider)
             .expect("capture provider must be bundled");
