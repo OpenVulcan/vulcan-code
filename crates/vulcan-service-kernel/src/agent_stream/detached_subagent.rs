@@ -280,7 +280,7 @@ pub(crate) fn start_admitted_detached_subagent_listener(
 /// Returns `None` when the parent can no longer receive the result: it already settled the
 /// execution without success, or its turn closed and the reservation is stopped instead.
 /// 父会话已无法接收结果时返回 `None`：父侧已以非成功结算该执行，或其回合已闭合而预留改为停止。
-fn append_exact_v1_subagent_return(
+pub(crate) fn append_exact_v1_subagent_return(
     state: &SharedServiceBridgeState,
     parent_session_id: SessionId,
     task_id: SessionId,
@@ -327,13 +327,7 @@ fn append_exact_v1_subagent_return(
         .read(|document| document.segment_generation())
         .map_err(|error| error.to_string())?;
     let after_seq = parent_handle
-        .read_full_durable(|document| {
-            document.subagent_return_frontier_before(
-                &task_id.to_string(),
-                child_generation,
-                completed_assistant.seq,
-            )
-        })
+        .published_return_frontier(child_handle, child_generation, completed_assistant.seq)
         .map_err(|error| error.to_string())?;
     let input = child_handle
         .read_full_durable(|document| {

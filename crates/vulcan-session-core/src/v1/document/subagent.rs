@@ -16,6 +16,70 @@ use crate::v1::ids::{ClientActionId, JS_SAFE_INTEGER_MAX, Seq, SubagentTaskId, T
 use crate::v1::stats::{StatBucket, TurnStatBuckets};
 use std::collections::BTreeSet;
 
+/// Only coordinates of immutable returns outside the resident window, never content or tool payloads.
+/// 仅保存常驻窗口以外的不可变回流坐标，不保留正文或工具载荷。
+#[derive(Debug)]
+pub struct SubagentReturnPrefix {
+    session_id: String,
+    generation: u64,
+    end_exclusive: u64,
+    by_child: std::collections::BTreeMap<String, Vec<ReturnRange>>,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ReturnRange {
+    generation: u64,
+    assistant: Seq,
+    from: Seq,
+    to: Seq,
+}
+
+impl From<&SubagentReturnEvent> for ReturnRange {
+    fn from(value: &SubagentReturnEvent) -> Self {
+        Self {
+            generation: value.child_segment_generation,
+            assistant: value.source_assistant_text_seq,
+            from: value.source_from_seq,
+            to: value.source_to_seq,
+        }
+    }
+}
+
+impl SubagentReturnPrefix {
+    /// Capture exactly the prefix omitted by this owner from a verified full read.
+    /// 从已校验的完整读取中提取该所有者未驻留的精确前缀。
+    pub fn capture(full: &SessionDocument, resident: &SessionDocument) -> Self {
+        let mut result = Self {
+            session_id: full.metadata.session_id.clone(),
+            generation: full.segment_generation(),
+            end_exclusive: resident.resident_start_seq,
+            by_child: Default::default(),
+        };
+        for event in full
+            .events()
+            .iter()
+            .take_while(|e| e.seq.value() < result.end_exclusive)
+        {
+            if let EventBody::SubagentReturn(r) = &event.event {
+                result
+                    .by_child
+                    .entry(r.child_session_id.clone())
+                    .or_default()
+                    .push(ReturnRange::from(r));
+            }
+        }
+        result
+    }
+
+    /// Editing, cleaning history or replacing the resident window invalidates the prefix.
+    /// 编辑、清理历史或替换常驻窗口时，前缀失效。
+    pub fn matches(&self, resident: &SessionDocument) -> bool {
+        self.session_id == resident.metadata.session_id
+            && self.generation == resident.segment_generation()
+            && self.end_exclusive == resident.resident_start_seq
+    }
+}
+
 /// Exact durable child facts required to select one subagent return body.
 /// 选择一份子代理回流正文所需的精确持久化子会话事实。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,36 +313,51 @@ impl SessionDocument {
         child_segment_generation: u64,
         final_text_seq: Seq,
     ) -> Option<Seq> {
-        // A late predecessor must not change the immutable coverage of an already published successor on retry.
-        // 迟到前驱不能在重试时改变已发布后继的不可变覆盖范围。
-        if let Some(returned) = self.events.iter().find_map(|event| match &event.event {
-            EventBody::SubagentReturn(returned)
-                if returned.child_session_id == child_session_id
-                    && returned.child_segment_generation == child_segment_generation
-                    && returned.source_assistant_text_seq == final_text_seq =>
-            {
-                Some(returned)
+        self.subagent_return_frontier_with_prefix(
+            None,
+            child_session_id,
+            child_segment_generation,
+            final_text_seq,
+        )
+    }
+
+    /// Finds coverage across the immutable omitted prefix and the current resident events.
+    /// 合并不可变的未驻留前缀与当前常驻事件，查找已覆盖范围。
+    pub fn subagent_return_frontier_with_prefix(
+        &self,
+        prefix: Option<&SubagentReturnPrefix>,
+        child_session_id: &str,
+        child_segment_generation: u64,
+        final_text_seq: Seq,
+    ) -> Option<Seq> {
+        let sealed = prefix
+            .into_iter()
+            .flat_map(|p| p.by_child.get(child_session_id))
+            .flatten()
+            .copied();
+        let resident = self.events.iter().filter_map(|event| match &event.event {
+            EventBody::SubagentReturn(r) if r.child_session_id == child_session_id => {
+                Some(ReturnRange::from(r))
             }
             _ => None,
-        }) {
-            return (returned.source_from_seq.value() > 1).then(|| {
-                Seq::try_new(returned.source_from_seq.value() - 1)
-                    .expect("validated source frontier")
-            });
+        });
+        let mut previous = None;
+        for range in sealed
+            .chain(resident)
+            .filter(|r| r.generation == child_segment_generation)
+        {
+            // An exact retry preserves the original range even when an earlier result arrived late.
+            // 即使前驱迟到，精确重试也必须沿用原范围。
+            if range.assistant == final_text_seq {
+                return (range.from.value() > 1).then(|| {
+                    Seq::try_new(range.from.value() - 1).expect("validated source frontier")
+                });
+            }
+            if range.to < final_text_seq {
+                previous = previous.max(Some(range.to));
+            }
         }
-        self.events
-            .iter()
-            .filter_map(|event| match &event.event {
-                EventBody::SubagentReturn(returned)
-                    if returned.child_session_id == child_session_id
-                        && returned.child_segment_generation == child_segment_generation
-                        && returned.source_to_seq.value() < final_text_seq.value() =>
-                {
-                    Some(returned.source_to_seq)
-                }
-                _ => None,
-            })
-            .max()
+        previous
     }
 
     /// Builds a return covering every unreturned closed turn, including stopped predecessors.

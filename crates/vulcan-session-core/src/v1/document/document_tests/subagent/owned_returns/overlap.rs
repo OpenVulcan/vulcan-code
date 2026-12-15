@@ -42,6 +42,47 @@ fn later_child_result() -> Result<(SessionDocument, SubagentReturnBuildRequest),
     ))
 }
 
+/// Every split must give the same answer as full history, including out-of-order retries.
+/// 每种分割点必须与完整历史结果一致，包括乱序重试。
+#[test]
+fn sealed_return_prefix_matches_every_split() -> Result<(), DomainError> {
+    let (mut parent, _, execution, original) = owned_return_fixture()?;
+    let (child, request) = later_child_result()?;
+    parent.append_subagent_return(
+        child.build_subagent_return_input_since(request.clone(), None)?,
+        T0 + 20,
+    )?;
+    parent.complete_child_task_with_return(execution, original, T0 + 21)?;
+    for split in 0..=parent.events().len() {
+        let mut resident = parent.clone();
+        resident.events = crate::v1::document::resident_events::ResidentEvents::new(
+            parent.events()[split..].to_vec(),
+        );
+        resident.resident_start_seq = 1 + split as u64;
+        let prefix = crate::v1::document::SubagentReturnPrefix::capture(&parent, &resident);
+        assert!(prefix.matches(&resident));
+        for source in 1..=child.events().len() as u64 + 1 {
+            for id in ["child-session", "other"] {
+                for generation in [child.segment_generation(), child.segment_generation() + 1] {
+                    let seq = Seq::try_new(source)?;
+                    assert_eq!(
+                        resident.subagent_return_frontier_with_prefix(
+                            Some(&prefix),
+                            id,
+                            generation,
+                            seq
+                        ),
+                        parent.subagent_return_frontier_before(id, generation, seq)
+                    );
+                }
+            }
+        }
+        resident.metadata.segment_generation += 1;
+        assert!(!prefix.matches(&resident));
+    }
+    Ok(())
+}
+
 /// An original owned result can recover after a later result claimed its prefix, including cold replay.
 /// 后续结果占用前缀后，原始所属结果仍可恢复，包括冷重放。
 /// Returns domain errors; verifies exact content, atomic completion and both results' idempotence.

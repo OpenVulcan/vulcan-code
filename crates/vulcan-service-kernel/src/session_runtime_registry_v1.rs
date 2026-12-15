@@ -36,8 +36,8 @@ use vulcan_session_core::v1::document::{
     FlushCandidate, ForkGenerationInput, GenerationBuildOutput, IdempotentMutation,
     MemoryRevisionReceipt, PrepareAndStartApiInput, PreparedApiStart, PreparedToolBatchReceipt,
     QueuedInputDraftReceipt, QueuedInputOrderReceipt, QueuedInputRemovalReceipt, SessionDocument,
-    SubagentReturnInput, SubagentReturnReceipt, ToolCompletion, ToolCompletionReceipt,
-    ToolPreparation, TurnCompletionTransition, TurnOrigin, TurnSuccessor,
+    SubagentReturnInput, SubagentReturnPrefix, SubagentReturnReceipt, ToolCompletion,
+    ToolCompletionReceipt, ToolPreparation, TurnCompletionTransition, TurnOrigin, TurnSuccessor,
 };
 use vulcan_session_core::v1::errors::DomainError;
 use vulcan_session_core::v1::event::{
@@ -1064,7 +1064,9 @@ pub(crate) struct SessionHandle {
     checked_fork_replay_generation: AtomicU64,
     /// Same-session physical flush serializer.
     /// 同会话物理 flush 串行器。
-    writer: Mutex<()>,
+    // Only the writer may install an immutable prefix after checking its durable generation.
+    // 仅写入者可在确认持久代次后安装不可变前缀。
+    writer: Mutex<Option<SubagentReturnPrefix>>,
     /// Same-session memory-mutation and volatile-publish ordering serializer.
     /// 同会话内存修改与 volatile 发布顺序串行器。
     mutation_publisher: Mutex<()>,
@@ -1105,6 +1107,12 @@ pub(crate) struct SessionHandle {
     /// 永久隔离当前所有者的首个领域契约违反。
     quarantine: Mutex<Option<SessionQuarantineReason>>,
 }
+
+#[cfg(test)]
+pub(crate) static RETURN_LOADS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+#[cfg(test)]
+pub(crate) static RETURN_WAIT_US: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
 
 impl SessionHandle {
     /// Publishes the cleaned range with the same writer and request ordering as ordinary V1 mutations.
@@ -1209,7 +1217,7 @@ impl SessionHandle {
             session_id,
             document: Mutex::new(document),
             checked_fork_replay_generation: AtomicU64::new(0),
-            writer: Mutex::new(()),
+            writer: Mutex::new(None),
             mutation_publisher: Mutex::new(()),
             published_streaming_text: Mutex::new(PublishedStreamingText::default()),
             physical_request_preparation: Arc::new(AsyncMutex::new(())),
@@ -1269,7 +1277,7 @@ impl SessionHandle {
             session_id,
             document: Mutex::new(document),
             checked_fork_replay_generation: AtomicU64::new(0),
-            writer: Mutex::new(()),
+            writer: Mutex::new(None),
             mutation_publisher: Mutex::new(()),
             published_streaming_text: Mutex::new(PublishedStreamingText::default()),
             physical_request_preparation: Arc::new(AsyncMutex::new(())),
@@ -3402,27 +3410,78 @@ impl SessionHandle {
         &self,
         reader: impl FnOnce(&SessionDocument) -> T,
     ) -> Result<T, SessionRuntimeError> {
-        self.with_published_revision(|| {
-            // Rebuild all durable segments, including history evicted from memory.
-            // 重建全部可靠分段，包含已移出内存的历史。
-            let loaded = load_session_v1_full(&self.storage_locator()?)?;
-            // Reject any mismatch rather than mixing resident and stored generations.
-            // 拒绝任何不一致，避免混用常驻与存储代际。
-            let resident = self
-                .document
-                .lock()
-                .map_err(|_| SessionRuntimeError::DocumentLockPoisoned)?;
-            if resident.memory_revision() != loaded.document.memory_revision()
-                || resident.segment_generation() != loaded.document.segment_generation()
-            {
-                return Err(SessionRuntimeError::GenerationResidentMismatch {
-                    resident_revision: resident.memory_revision(),
-                    durable_revision: loaded.document.memory_revision(),
-                    resident_generation: resident.segment_generation(),
-                    durable_generation: loaded.document.segment_generation(),
-                });
+        self.with_published_revision(|_| {
+            self.read_full_at_published_revision(|full, _| reader(full))
+        })
+    }
+
+    fn read_full_at_published_revision<T>(
+        &self,
+        reader: impl FnOnce(&SessionDocument, &SessionDocument) -> T,
+    ) -> Result<T, SessionRuntimeError> {
+        #[cfg(test)]
+        RETURN_LOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Rebuild all durable segments, including history evicted from memory.
+        // 重建全部可靠分段，包含已移出内存的历史。
+        let loaded = load_session_v1_full(&self.storage_locator()?)?;
+        // Reject any mismatch rather than mixing resident and stored generations.
+        // 拒绝任何不一致，避免混用常驻与存储代际。
+        let resident = self
+            .document
+            .lock()
+            .map_err(|_| SessionRuntimeError::DocumentLockPoisoned)?;
+        if resident.memory_revision() != loaded.document.memory_revision()
+            || resident.segment_generation() != loaded.document.segment_generation()
+        {
+            return Err(SessionRuntimeError::GenerationResidentMismatch {
+                resident_revision: resident.memory_revision(),
+                durable_revision: loaded.document.memory_revision(),
+                resident_generation: resident.segment_generation(),
+                durable_generation: loaded.document.segment_generation(),
+            });
+        }
+        Ok(reader(&loaded.document, &resident))
+    }
+
+    /// Preserve the original full-history semantics without reloading the parent for each child.
+    /// 保留完整历史语义，避免每个子代理重复加载父会话。
+    pub(crate) fn published_return_frontier(
+        &self,
+        child: &SessionHandle,
+        generation: u64,
+        assistant: Seq,
+    ) -> Result<Option<Seq>, SessionRuntimeError> {
+        // Coverage ends at TurnStats. With a complete child prefix and no earlier terminal, even
+        // an exact retry starts at sequence one. Release the child locks before pinning the parent.
+        // 覆盖范围止于 TurnStats。子前缀完整且无更早终态时，重试也从序号一开始。锁定父会话前释放子锁。
+        let first_result = child.read_resident_durable(|doc| {
+            doc.segment_generation() == generation
+                && doc.events().first().is_some_and(|e| e.seq.value() == 1)
+                && doc.events().last().is_some_and(|e| e.seq >= assistant)
+                && !doc
+                    .events()
+                    .iter()
+                    .take_while(|e| e.seq < assistant)
+                    .any(|e| matches!(e.event, EventBody::TurnStats(_)))
+        })?;
+        self.with_published_revision(|prefix| {
+            if first_result {
+                return Ok(None);
             }
-            Ok(reader(&loaded.document))
+            if !self.read(|resident| prefix.as_ref().is_some_and(|p| p.matches(resident)))? {
+                // The writer and publisher pin both identity and prefix until this lookup completes.
+                // 写入锁与发布锁在本次查询结束前同时固定身份和前缀。
+                *prefix =
+                    Some(self.read_full_at_published_revision(SubagentReturnPrefix::capture)?);
+            }
+            self.read(|resident| {
+                resident.subagent_return_frontier_with_prefix(
+                    prefix.as_ref(),
+                    &child.session_id().to_string(),
+                    generation,
+                    assistant,
+                )
+            })
         })
     }
 
@@ -3432,19 +3491,26 @@ impl SessionHandle {
         &self,
         reader: impl FnOnce(&SessionDocument) -> T,
     ) -> Result<T, SessionRuntimeError> {
-        self.with_published_revision(|| self.read(reader))
+        self.with_published_revision(|_| self.read(reader))
     }
 
     fn with_published_revision<T>(
         &self,
-        read: impl FnOnce() -> Result<T, SessionRuntimeError>,
+        read: impl FnOnce(&mut Option<SubagentReturnPrefix>) -> Result<T, SessionRuntimeError>,
     ) -> Result<T, SessionRuntimeError> {
         // Pin the storage writer before the publisher, matching mutation lock order.
         // 先固定存储写入器再固定发布器，与修改锁顺序一致。
-        let _writer = self
+        #[cfg(test)]
+        let wait = std::time::Instant::now();
+        let mut writer = self
             .writer
             .lock()
             .map_err(|_| SessionRuntimeError::WriterLockPoisoned)?;
+        #[cfg(test)]
+        RETURN_WAIT_US.fetch_add(
+            wait.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         // Keep the frontier stable through either the resident or full-history read.
         // 在常驻读取或完整历史读取期间保持前沿稳定。
         let _publisher = self
@@ -3460,7 +3526,7 @@ impl SessionHandle {
             .memory_revision();
         self.flush_through_with_writer_and_publisher_locked(revision)?;
         self.ensure_not_quarantined()?;
-        read()
+        read(&mut writer)
     }
 
     /// Reads one value from the authoritative document without cloning history.
@@ -3885,10 +3951,17 @@ impl SessionHandle {
     /// 在 writer 至少持久化请求修订后返回；durable 确认与磁盘写入分别串行化。
     fn flush_through(&self, required_revision: u64) -> Result<(), SessionRuntimeError> {
         self.ensure_not_quarantined()?;
+        #[cfg(test)]
+        let wait = std::time::Instant::now();
         let _writer = self
             .writer
             .lock()
             .map_err(|_| SessionRuntimeError::WriterLockPoisoned)?;
+        #[cfg(test)]
+        RETURN_WAIT_US.fetch_add(
+            wait.elapsed().as_micros() as u64,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         self.ensure_not_quarantined()?;
         loop {
             // Acquire locks in writer -> publisher -> document order. Release the publisher before

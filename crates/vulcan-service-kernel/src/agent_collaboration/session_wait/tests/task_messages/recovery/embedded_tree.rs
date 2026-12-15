@@ -2,6 +2,7 @@
 //! 根据可靠父任务预留冷恢复实际嵌入后代。
 
 use super::*;
+mod benchmark;
 use vulcan_agent_runtime::agent_runtime::task_runtime::TaskV1ExecutionFacts;
 use vulcan_session_core::v1::collaboration::{CollaborationExecutionId, ReserveChildTaskInput};
 

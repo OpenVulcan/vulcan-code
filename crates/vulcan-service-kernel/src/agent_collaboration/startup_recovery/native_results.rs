@@ -257,13 +257,11 @@ pub(in crate::agent_collaboration) async fn recover_terminal_returns(
                 // Coverage belongs to this generation, even if an older generation reused the same sequence numbers.
                 // 覆盖归属于此代次，即使旧代次复用了相同序号。
                 let frontier = parent
-                    .read_full_durable(|document| {
-                        document.subagent_return_frontier_before(
-                            &current.child.session_id,
-                            current.child.segment_generation,
-                            request.source_assistant_text_seq,
-                        )
-                    })
+                    .published_return_frontier(
+                        &child,
+                        current.child.segment_generation,
+                        request.source_assistant_text_seq,
+                    )
                     .map_err(|error| error.to_string())?;
                 // Use the same opaque builder and atomic parent transition as live completion.
                 // 使用与实时完成相同的不透明构造器及原子父转换。

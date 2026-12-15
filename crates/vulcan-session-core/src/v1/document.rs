@@ -93,7 +93,9 @@ pub use modes::{GoalModeTransition, PlanModeTransitionInput};
 pub use persistence::{DirtyFile, FlushCandidate, MemoryRevisionReceipt};
 pub use selection::SessionSelectionBundleInput;
 pub use shell_job_continuation::{SHELL_JOB_CONTINUATION_CONTEXT_KEY, ShellJobContinuationStart};
-pub use subagent::{SubagentReturnBuildRequest, SubagentReturnInput, SubagentReturnReceipt};
+pub use subagent::{
+    SubagentReturnBuildRequest, SubagentReturnInput, SubagentReturnPrefix, SubagentReturnReceipt,
+};
 pub use tools::{
     PreparedToolBatchReceipt, PreparedToolReceipt, ToolCompletion, ToolCompletionReceipt,
     ToolPreparation,

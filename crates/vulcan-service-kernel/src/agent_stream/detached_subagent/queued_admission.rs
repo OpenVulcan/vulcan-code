@@ -488,13 +488,11 @@ pub(crate) fn publish(
             // Use the same immutable source frontier as normal return publication.
             // 使用与正常回流发布相同的不可变来源前沿。
             let frontier = parent
-                .read_full_durable(|document| {
-                    document.subagent_return_frontier_before(
-                        &record.child.session_id,
-                        child_generation,
-                        request.source_assistant_text_seq,
-                    )
-                })
+                .published_return_frontier(
+                    child,
+                    child_generation,
+                    request.source_assistant_text_seq,
+                )
                 .map_err(|error| error.to_string())?;
             PredecessorResult::Completed(
                 child
