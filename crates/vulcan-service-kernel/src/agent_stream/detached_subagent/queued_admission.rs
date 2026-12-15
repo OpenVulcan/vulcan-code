@@ -448,7 +448,7 @@ pub(crate) fn publish(
     // Read only nonterminal owners of this same physical child.
     // 只读取该同一物理子会话的非终态所有者。
     let records = parent
-        .read_full_durable(|document| {
+        .read_resident_durable(|document| {
             document
                 .collaboration_state()
                 .child_tasks

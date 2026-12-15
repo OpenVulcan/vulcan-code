@@ -107,6 +107,7 @@ pub(super) async fn handle_parent_event(
     );
     // Successful content and non-success proofs have separate durable publication contracts.
     // 成功正文与非成功凭据使用独立的可靠发布契约。
+    let mut non_success_owns_turn = false;
     let v1_return_result = if listener_is_current && is_finished {
         // The parsed terminal is already bound to this listener and its two session owners.
         // 已解析终态已经绑定此监听器及其双方会话归属。
@@ -157,7 +158,10 @@ pub(super) async fn handle_parent_event(
                 mailbox,
                 current_v1_unix_millis()?,
             )
-            .map(|()| None)
+            .map(|owns_turn| {
+                non_success_owns_turn = owns_turn;
+                None
+            })
         })
     } else {
         None
@@ -253,7 +257,7 @@ pub(super) async fn handle_parent_event(
                 parent_session_id,
             )?;
             let can_continue_original_turn = parent
-                .read_full_durable(|document| {
+                .read_resident_durable(|document| {
                     document.active_turn().is_some_and(|turn| {
                         !turn.closed && turn.turn_id == receipt.parent_turn_id
                     }) && document.collaboration_run_control()
@@ -291,11 +295,7 @@ pub(super) async fn handle_parent_event(
                     ),
                 );
             }
-        } else if terminal_mailbox.as_ref().is_some_and(|mailbox| {
-            mailbox.kind != vulcan_session_boundary::SubagentMailboxEventKind::Completed
-        }) && parent_is_regular_session
-            && !parent_is_stopped
-        {
+        } else if non_success_owns_turn && parent_is_regular_session && !parent_is_stopped {
             crate::webui_turn_chaining::start_exact_v1_collaboration_continuation(
                 app,
                 state,

@@ -1,3 +1,29 @@
+#[tokio::test(start_paused = true)]
+async fn mandatory_projection_waits_past_ui_timeout_for_storage() {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    let wait = super::wait_runtime_event_projection_receipt(super::RuntimeEventProjectionBarrier {
+        id: String::from("slow-publication-test"),
+        required_for_execution: true,
+        receiver,
+    });
+    tokio::pin!(wait);
+    assert!(
+        tokio::time::timeout(
+            super::RUNTIME_EVENT_PROJECTION_BARRIER_TIMEOUT + std::time::Duration::from_secs(1),
+            &mut wait
+        )
+        .await
+        .is_err()
+    );
+    sender
+        .send(super::RuntimeEventProjectionReceipt::Projected)
+        .unwrap();
+    assert!(matches!(
+        wait.await,
+        Ok(super::RuntimeEventProjectionReceipt::Projected)
+    ));
+}
+
 use super::{
     RuntimeEventProjectionBarrierRegistry, VulcanManagedToolRuntimeBridge,
     acknowledge_runtime_event_projection_barrier_from_event,

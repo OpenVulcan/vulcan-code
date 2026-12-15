@@ -455,7 +455,17 @@ fn subagent_navigation_stop_preserves_closed_siblings() {
     guard
         .session_subagent_navigation_rounds
         .insert(parent_id, BTreeSet::from([closed_id, stopped_id]));
+    guard
+        .detached_subagent_task_listeners
+        .insert(stopped_id, "stopping-run".to_owned());
     mark_webui_subagent_tasks_stopped_in_state(&mut guard, &[(parent_id, stopped_id)]);
+    assert_eq!(
+        guard
+            .detached_subagent_task_listeners
+            .get(&stopped_id)
+            .map(String::as_str),
+        Some("stopping-run")
+    );
     // navigation must retain both rows until a genuine new-turn boundary clears the closed one.
     // navigation 必须保留两行，直到真正的新回合边界清除已关闭行。
     let navigation =

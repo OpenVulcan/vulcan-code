@@ -19,10 +19,10 @@ pub(super) fn publish(
     record: &CollaborationChildTaskRecord,
     admit: impl FnOnce(Arc<SessionHandle>) -> Result<(), String>,
 ) -> Result<(), String> {
-    // Read full durable authority again; a discovery record cannot create storage on its own.
-    // 再次读取完整可靠权威；发现记录自身不能授权创建存储。
+    // Read the published reservation again; a discovery record cannot create storage on its own.
+    // 再次读取已发布预留；发现记录自身不能授权创建存储。
     let intent = parent
-        .read_full_durable(|document| {
+        .read_resident_durable(|document| {
             if record.state != CollaborationChildTaskState::Reserved
                 || document.segment_generation() != record.parent_segment_generation
                 || document
@@ -147,7 +147,7 @@ pub(super) fn publish(
     };
     if child.storage_locator().map_err(|error| error.to_string())? != locator
         || !child
-            .read_full_durable(|document| {
+            .read_resident_durable(|document| {
                 document.metadata.child_execution_profile.as_ref() == Some(&profile)
                     && document.active_api().is_none()
                     && document.metadata.archived_at_ms.is_none()

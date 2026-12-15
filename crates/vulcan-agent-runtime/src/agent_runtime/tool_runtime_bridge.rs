@@ -195,6 +195,10 @@ const TOOL_BINDING_FINGERPRINT_SCHEMA_VERSION: u32 = 1;
 /// 工具等待界面投影确认后继续执行的最长时间。
 const RUNTIME_EVENT_PROJECTION_BARRIER_TIMEOUT: Duration = Duration::from_secs(8);
 
+/// Mandatory storage can queue behind other child publications on a long session.
+/// 长会话的必要落盘操作可能排在其他子代理发布之后。
+const REQUIRED_PROJECTION_BARRIER_TIMEOUT: Duration = Duration::from_secs(120);
+
 /// One pending projection barrier created for a runtime event.
 /// 为一条运行时事件创建的待确认投影屏障。
 pub(crate) struct RuntimeEventProjectionBarrier {
@@ -1015,7 +1019,12 @@ async fn wait_runtime_event_projection_receipt(
     let _abandoned_barrier_guard = AbandonedProjectionBarrierGuard {
         barrier_id: barrier_id.clone(),
     };
-    match tokio::time::timeout(RUNTIME_EVENT_PROJECTION_BARRIER_TIMEOUT, barrier.receiver).await {
+    let timeout = if required_for_execution {
+        REQUIRED_PROJECTION_BARRIER_TIMEOUT
+    } else {
+        RUNTIME_EVENT_PROJECTION_BARRIER_TIMEOUT
+    };
+    match tokio::time::timeout(timeout, barrier.receiver).await {
         Ok(Ok(RuntimeEventProjectionReceipt::Rejected(detail))) if required_for_execution => {
             Err(RuntimeEventProjectionError::Rejected { detail })
         }

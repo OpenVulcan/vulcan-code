@@ -28,6 +28,32 @@ impl TaskRuntime {
         }))
     }
 
+    /// Cancels only the run settled by a failed parent. A reused child slot belongs to its new execution.
+    /// 仅取消失败父回合结算的执行。复用的子会话槽位归新执行所有。
+    pub fn cancel_failed_parent_execution(
+        &self,
+        task_id: SessionId,
+        execution_id: &str,
+    ) -> Result<bool, String> {
+        let handle = {
+            let mut runs = self.active_task_runs.write().map_err(|_| {
+                String::from("Cannot lock active child executions for cancellation.")
+            })?;
+            let Some(entry) = runs
+                .get_mut(&task_id)
+                .filter(|entry| entry.execution_id == execution_id)
+            else {
+                return Ok(false);
+            };
+            entry.stop_requested = true;
+            entry.abort_handle.clone()
+        };
+        if let Some(handle) = handle {
+            handle.abort();
+        }
+        Ok(true)
+    }
+
     /// Stops one reserved or running child task by its stable task identifier.
     /// 按稳定任务标识停止一条已预留或正在运行的子任务。
     pub fn stop_task(&self, task_id: SessionId) -> Result<bool, String> {

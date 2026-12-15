@@ -30,12 +30,15 @@ pub(crate) fn continuation_hook_authority(
     action: &ClientActionId,
     receipt: &ContinueTurnReceipt,
 ) -> Result<ContinuationHookAuthority, String> {
-    handle.read(|document| {
+    handle.read_resident_durable(|document| {
         // The admission receipt must still own the open business and no newer physical execution.
         // 准入回执必须仍持有开放业务，且没有更新的物理执行占用。
         let turn = document.active_turn().filter(|turn| !turn.closed)
             .ok_or_else(|| String::from("Continue Hook authority has no open business turn."))?;
         if document.memory_revision() != document.durable_revision()
+            || matches!(document.collaboration_run_control(),
+                vulcan_session_core::v1::collaboration::CollaborationRunControl::MainOnly
+                | vulcan_session_core::v1::collaboration::CollaborationRunControl::MainAndSubagents)
             || turn.turn_id != receipt.turn_id
             || turn.origin == vulcan_session_core::v1::document::TurnOrigin::QuestionExecution
             || document.active_api().is_some()

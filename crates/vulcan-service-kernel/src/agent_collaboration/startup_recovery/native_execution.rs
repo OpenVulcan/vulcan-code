@@ -175,13 +175,14 @@ fn source_for_dispatch(
     discovered: &CollaborationChildTaskRecord,
 ) -> Result<Option<SessionDocument>, String> {
     let owned = parent
-        .read_full_durable(|document| {
+        .read_resident_durable(|document| {
             let current = document
                 .collaboration_state()
                 .child_tasks
                 .get(&discovered.execution_id)
                 .ok_or_else(|| String::from("Recovered child parent reservation is missing."))?;
             if current.state == CollaborationChildTaskState::Terminal
+                || super::native_results::reservation_was_stopped(document, current)
                 || document.metadata.archived_at_ms.is_some()
                 || matches!(
                     document.collaboration_run_control(),

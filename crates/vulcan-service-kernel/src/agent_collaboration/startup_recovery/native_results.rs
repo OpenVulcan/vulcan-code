@@ -149,7 +149,7 @@ pub(in crate::agent_collaboration) async fn recover_terminal_returns(
                 // Discovery never authorizes publication; read the current durable canonical reservation.
                 // 发现绝不授权发布；读取当前可靠规范预留。
                 let current = parent
-                    .read_full_durable(|document| {
+                    .read_resident_durable(|document| {
                         if document.segment_generation() != original.parent_segment_generation {
                             return Err(String::from("native result parent generation changed"));
                         }
@@ -178,7 +178,7 @@ pub(in crate::agent_collaboration) async fn recover_terminal_returns(
                 // A whole-tree stop may have persisted before its descendant control writes.
                 // 整树停止可能在后代控制写入前已经落盘。
                 let stopped_without_owner =
-                    stopped_child_has_no_live_owner(&state, &root, &parent, &child)?;
+                    stopped_child_has_no_live_owner(&state, &root, &parent, &child, &current)?;
                 if stopped_without_owner
                     && settle_unpublished_resumption_stop(&parent, &child, &current)?
                 {
@@ -297,6 +297,28 @@ pub(in crate::agent_collaboration) async fn recover_terminal_returns(
     .await
 }
 
+/// A later Continue releases the main turn but cannot revive reservations covered by an earlier tree stop.
+/// 后续继续可解除主回合停止，但不能复活已被整树停止覆盖的预留。
+pub(super) fn reservation_was_stopped(
+    parent: &vulcan_session_core::v1::document::SessionDocument,
+    record: &CollaborationChildTaskRecord,
+) -> bool {
+    let state = parent.collaboration_state();
+    let Some(reserved) = state.operations.get(&record.reservation_operation_id) else {
+        return false;
+    };
+    record.parent_segment_generation == parent.segment_generation()
+        && state.run_control_history.iter().rev().any(|transition| {
+            matches!(
+                transition.state,
+                CollaborationRunControl::MainAndSubagents | CollaborationRunControl::Stopped
+            ) && state
+                .operations
+                .get(&transition.operation_id)
+                .is_some_and(|stop| stop.event_seq > reserved.event_seq)
+        })
+}
+
 /// Checks explicit tree/parent/child stop and absence of process-local execution ownership.
 /// 检查整树、父或子明确停止，以及进程内执行所有权缺失。
 /// Callers hold root, parent and child lifecycle gates; returns whether stop repair is authorized.
@@ -306,13 +328,19 @@ fn stopped_child_has_no_live_owner(
     root: &SessionHandle,
     parent: &SessionHandle,
     child: &SessionHandle,
+    record: &CollaborationChildTaskRecord,
 ) -> Result<bool, String> {
     // Only explicit stop controls authorize recovery; archive and missing workers do not.
     // 只有明确停止控制授权恢复；归档和工作者缺失均不授权。
-    let mut explicitly_stopped = false;
+    let mut explicitly_stopped = parent
+        .read_resident_durable(|document| reservation_was_stopped(document, record))
+        .map_err(|error| error.to_string())?;
     for handle in [root, parent, child] {
+        if explicitly_stopped {
+            break;
+        }
         explicitly_stopped |= handle
-            .read_full_durable(|document| {
+            .read_resident_durable(|document| {
                 matches!(
                     document.collaboration_run_control(),
                     CollaborationRunControl::Stopped | CollaborationRunControl::MainAndSubagents,
@@ -362,7 +390,7 @@ fn settle_unpublished_resumption_stop(
     // The parent-owned captured intent proves this is a successor, not damaged initial storage.
     // 父侧捕获意图证明这是后继，而非损坏的初始存储。
     let reservation_seq = parent
-        .read_full_durable(|document| {
+        .read_resident_durable(|document| {
             if !document.metadata.child_creation_intents.get(&record.execution_id)
             .is_some_and(|intent| matches!(intent.origin,
                 vulcan_session_core::v1::child_execution::ChildCreationOrigin::Resumption { .. }))

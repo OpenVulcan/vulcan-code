@@ -1437,6 +1437,17 @@ impl SessionDocument {
         if requested.turn_id != Some(turn_id)
             || resumed.turn_id != Some(turn_id)
             || requested.seq.value() >= resumed.seq.value()
+            || matches!(
+                self.collaboration_run_control(),
+                crate::v1::collaboration::CollaborationRunControl::MainOnly
+                    | crate::v1::collaboration::CollaborationRunControl::MainAndSubagents
+            )
+            || self.events.iter().any(|event| {
+                event.turn_id == Some(turn_id)
+                    && event.seq > resumed.seq
+                    && matches!(&event.event, EventBody::ExecutionControl(control)
+                        if control.control_kind == ExecutionControlKind::TurnResumed)
+            })
         {
             return Err(DomainError::InvalidContinuationHistory {
                 field: "continue_api.turn_or_order",

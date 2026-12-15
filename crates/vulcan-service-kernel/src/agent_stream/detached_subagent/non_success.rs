@@ -82,15 +82,15 @@ pub(super) fn terminal_mailbox(
 /// 在唤醒父会话之前关闭精确失败或停止来源，并发布不透明凭据。
 /// Canonical handles and execution identify the reserved relationship; mailbox supplies host outcome.
 /// 规范句柄及执行标识预留关系；邮箱提供宿主结果。
-/// Returns only after both source closure and atomic parent result publication are durable.
-/// 仅在来源闭合与原子父结果发布均可靠落盘后返回。
+/// Returns whether the original parent turn still owns the result after durable settlement.
+/// 可靠结算后返回原父回合是否仍拥有结果。
 pub(crate) fn publish_non_success(
     parent: &SessionHandle,
     child: &SessionHandle,
     execution_id: &str,
     mailbox: &SubagentMailboxEvent,
     now_ms: i64,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     // Classify only explicit host terminal variants; successful content has a separate builder.
     // 仅按明确宿主终态分支分类；成功正文使用独立构造器。
     let outcome = match mailbox.kind {
@@ -112,7 +112,7 @@ pub(crate) fn publish_non_success(
     // Retain the original child generation, including when a newer turn has already been created.
     // 保留原子代次，包括已经创建更新回合的情况。
     let reservation = parent
-        .read_full_durable(|document| {
+        .read_resident_durable(|document| {
             document
                 .collaboration_state()
                 .child_tasks
@@ -248,23 +248,55 @@ pub(crate) fn publish_non_success(
         })
         .map_err(|error| error.to_string())?
         .map_err(|error| error.to_string())?;
-    parent
+    let receipt = parent
         .mutate_durable_if_changed(
             SessionMutationAdmission::ControlPlane,
             SessionFlushReason::SubagentReturned,
             |document| {
-                document
-                    .record_child_task_non_success(input, now_ms)
-                    .map(|result| match result {
-                        vulcan_session_core::v1::document::IdempotentMutation::Committed(value) => {
-                            SessionMutationChange::Changed(value)
-                        }
-                        vulcan_session_core::v1::document::IdempotentMutation::Idempotent(
-                            value,
-                        ) => SessionMutationChange::Unchanged(value),
-                    })
+                let current = document
+                    .collaboration_state()
+                    .child_tasks
+                    .get(&reservation.execution_id)
+                    .ok_or(DomainError::CollaborationStateViolation {
+                        field: "child_report.reservation",
+                    })?;
+                if current.reservation_operation_id != reservation.reservation_operation_id
+                    || current.parent_segment_generation != document.segment_generation()
+                    || current.parent_segment_generation != reservation.parent_segment_generation
+                    || current.parent_turn_id != reservation.parent_turn_id
+                    || current.task_id != reservation.task_id
+                    || current.child != reservation.child
+                    || current.child.turn_id.is_some_and(|turn| turn != turn_id)
+                {
+                    return Err(DomainError::CollaborationStateViolation {
+                        field: "child_report.reservation_owner",
+                    });
+                }
+                let open = document
+                    .active_turn()
+                    .is_some_and(|turn| !turn.closed && turn.turn_id == current.parent_turn_id);
+                // A failed parent has already stopped its reservations. Preserve the child's actual proof
+                // without replacing that terminal or waking a successor turn.
+                // 父回合失败时已停止所属预留。保留子会话实际凭据，不覆盖父终态或唤醒后继回合。
+                if !open
+                    && current.terminal_outcome
+                        == Some(CollaborationChildTaskTerminalOutcome::Stopped)
+                    && current.non_success_result.is_none()
+                {
+                    return Ok(SessionMutationChange::Unchanged(false));
+                }
+                Ok(
+                    if document
+                        .record_child_task_non_success(input, now_ms)?
+                        .changed()
+                    {
+                        SessionMutationChange::Changed(open)
+                    } else {
+                        SessionMutationChange::Unchanged(open)
+                    },
+                )
             },
         )
         .map_err(|error| error.to_string())?;
-    Ok(())
+    Ok(receipt.value)
 }

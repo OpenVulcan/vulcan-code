@@ -605,10 +605,14 @@ async fn service_stop_conversation_run_owned(
             running_subagent_task_states.len()
         ),
     );
+    let mut stop_errors = Vec::new();
     for (_, task_state) in &running_subagent_task_states {
-        let _ = agent_runtime
+        if let Err(error) = agent_runtime
             .task_runtime
-            .stop_task_tree(task_state.task_id);
+            .stop_task_tree(task_state.task_id)
+        {
+            stop_errors.push(format!("{}: {error}", task_state.task_id));
+        }
     }
     if stop_running_subagents {
         stop_owned_child_auxiliary_tree(
@@ -757,6 +761,12 @@ async fn service_stop_conversation_run_owned(
             &guard,
             target_session_id,
         );
+    }
+    if !stop_errors.is_empty() {
+        return Err(format!(
+            "Failed to stop subagent tasks: {}",
+            stop_errors.join(", ")
+        ));
     }
     Ok(StopConversationRunResponse::Stopped {
         workbench: Box::new(workbench),

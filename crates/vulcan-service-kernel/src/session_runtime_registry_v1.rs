@@ -3402,20 +3402,57 @@ impl SessionHandle {
         &self,
         reader: impl FnOnce(&SessionDocument) -> T,
     ) -> Result<T, SessionRuntimeError> {
+        self.with_published_revision(|| {
+            // Rebuild all durable segments, including history evicted from memory.
+            // 重建全部可靠分段，包含已移出内存的历史。
+            let loaded = load_session_v1_full(&self.storage_locator()?)?;
+            // Reject any mismatch rather than mixing resident and stored generations.
+            // 拒绝任何不一致，避免混用常驻与存储代际。
+            let resident = self
+                .document
+                .lock()
+                .map_err(|_| SessionRuntimeError::DocumentLockPoisoned)?;
+            if resident.memory_revision() != loaded.document.memory_revision()
+                || resident.segment_generation() != loaded.document.segment_generation()
+            {
+                return Err(SessionRuntimeError::GenerationResidentMismatch {
+                    resident_revision: resident.memory_revision(),
+                    durable_revision: loaded.document.memory_revision(),
+                    resident_generation: resident.segment_generation(),
+                    durable_generation: loaded.document.segment_generation(),
+                });
+            }
+            Ok(reader(&loaded.document))
+        })
+    }
+
+    /// Reads current metadata and live turn state at a published revision. Historical proofs require read_full_durable.
+    /// 在已发布修订上读取当前元数据和活动回合状态。历史凭据仍须使用 read_full_durable。
+    pub(crate) fn read_resident_durable<T>(
+        &self,
+        reader: impl FnOnce(&SessionDocument) -> T,
+    ) -> Result<T, SessionRuntimeError> {
+        self.with_published_revision(|| self.read(reader))
+    }
+
+    fn with_published_revision<T>(
+        &self,
+        read: impl FnOnce() -> Result<T, SessionRuntimeError>,
+    ) -> Result<T, SessionRuntimeError> {
         // Pin the storage writer before the publisher, matching mutation lock order.
         // 先固定存储写入器再固定发布器，与修改锁顺序一致。
         let _writer = self
             .writer
             .lock()
             .map_err(|_| SessionRuntimeError::WriterLockPoisoned)?;
-        // Prevent publication from advancing the frontier during the full read.
-        // 防止完整读取期间发布推进前沿。
+        // Keep the frontier stable through either the resident or full-history read.
+        // 在常驻读取或完整历史读取期间保持前沿稳定。
         let _publisher = self
             .mutation_publisher
             .lock()
             .map_err(|_| SessionRuntimeError::MutationPublisherLockPoisoned)?;
-        // Flush exactly the resident revision before loading older segments.
-        // 加载旧分段前精确刷写常驻修订。
+        // A result may be visible in memory while its original writer is still pending.
+        // 结果可能在原写入完成之前就已在内存可见。
         let revision = self
             .document
             .lock()
@@ -3423,26 +3460,7 @@ impl SessionHandle {
             .memory_revision();
         self.flush_through_with_writer_and_publisher_locked(revision)?;
         self.ensure_not_quarantined()?;
-        // Rebuild all durable segments, including history evicted from memory.
-        // 重建全部可靠分段，包含已移出内存的历史。
-        let loaded = load_session_v1_full(&self.storage_locator()?)?;
-        // Reject any mismatch rather than mixing resident and stored generations.
-        // 拒绝任何不一致，避免混用常驻与存储代际。
-        let resident = self
-            .document
-            .lock()
-            .map_err(|_| SessionRuntimeError::DocumentLockPoisoned)?;
-        if resident.memory_revision() != loaded.document.memory_revision()
-            || resident.segment_generation() != loaded.document.segment_generation()
-        {
-            return Err(SessionRuntimeError::GenerationResidentMismatch {
-                resident_revision: resident.memory_revision(),
-                durable_revision: loaded.document.memory_revision(),
-                resident_generation: resident.segment_generation(),
-                durable_generation: loaded.document.segment_generation(),
-            });
-        }
-        Ok(reader(&loaded.document))
+        read()
     }
 
     /// Reads one value from the authoritative document without cloning history.

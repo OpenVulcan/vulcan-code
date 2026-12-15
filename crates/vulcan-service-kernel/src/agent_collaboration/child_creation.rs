@@ -229,7 +229,7 @@ pub(super) async fn create(
         let execution_id = CollaborationExecutionId::try_new(&facts.execution_id)
             .map_err(|error| error.to_string())?;
         let existing_intent = parent
-            .read_full_durable(|document| {
+            .read_resident_durable(|document| {
                 document
                     .metadata
                     .child_creation_intents

@@ -286,6 +286,25 @@ describe("V1 conversation continuation selector", () => {
     },
   );
 
+  it.each(["main_only", "main_and_subagents"] as const)("releases an unbound resume after %s", (state) => {
+    const original = [summary(1, apiStarted(11)), summary(2, apiStats(11, "allowed"))];
+    const stop = {
+      ...summary(4, {
+        kind: "collaboration", version: 1, operation_id: "stop", event_kind: "run_control_changed",
+        after_state: { kind: "run_control", transition: { operation_id: "stop", state, changed_at_ms: 4 } },
+      }),
+      turn_id: null,
+    };
+    const resumed = summary(3, { kind: "execution_control", control_kind: "turn_resumed" });
+    const events = [...original, resumed, stop];
+    const recovered = selectConversationContinueCandidateV1(snapshot(events));
+    expect(recovered?.api_call_id).toBe(11);
+    expect(recovered?.ui_identity).not.toBe(selectConversationContinueCandidateV1(snapshot(original))?.ui_identity);
+    expect(selectConversationContinueCandidateV1(snapshot([...events, { ...resumed, seq: 5 }]))).toBeNull();
+    expect(selectConversationContinueCandidateV1(snapshot([...events, summary(5, apiStarted(12))]))).toBeNull();
+    expect(selectConversationContinueCandidateV1(snapshot([original[0], summary(2, apiStats(11, "forbidden")), resumed, stop]))).toBeNull();
+  });
+
   it.each(["turn_continue_requested", "turn_resumed"] as const)(
     "consumes an allowed candidate after %s",
     (controlKind) => {

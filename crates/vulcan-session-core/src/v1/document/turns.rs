@@ -11,7 +11,10 @@ use super::{
     ActiveTurnState, IdempotentMutation, SessionDocument, TurnOrigin, client_action_conflict,
     validate_system_context_content, validate_timestamp,
 };
-use crate::v1::collaboration::CollaborationDeliveryFailureReason;
+use crate::v1::collaboration::{
+    CollaborationDeliveryFailureReason, CollaborationOperationId, CollaborationRunControl,
+    SetRunControlInput,
+};
 use crate::v1::config::{GoalState, MetadataDocument};
 use crate::v1::errors::DomainError;
 use crate::v1::event::{
@@ -272,6 +275,41 @@ impl SessionDocument {
         }
         self.validate_continuation_eligibility(turn_id)?;
 
+        let stopped = matches!(
+            self.collaboration_run_control(),
+            CollaborationRunControl::MainOnly | CollaborationRunControl::MainAndSubagents
+        );
+        if stopped || !self.metadata.input_state.pending_in_turn_inputs.is_empty() {
+            // Keep earlier insertions ahead of the supplement. Only a new, admitted action may release Stop.
+            // 较早的插队输入必须先于补充输入。只有新准入的动作可以解除停止。
+            return self.apply_atomic_transition(move |draft| {
+                draft.promote_pending_in_turn_inputs_after_api(now_ms)?;
+                let receipt = draft
+                    .commit_continuation(request, turn_id, now_ms)?
+                    .into_value();
+                if stopped {
+                    draft.set_collaboration_run_control(SetRunControlInput {
+                        operation_id: CollaborationOperationId::try_new(format!(
+                            "continue-running:{}:{}",
+                            draft.segment_generation(),
+                            receipt.resumed_seq.value()
+                        ))?,
+                        state: CollaborationRunControl::Running,
+                        changed_at_ms: now_ms,
+                    })?;
+                }
+                Ok(IdempotentMutation::Committed(receipt))
+            });
+        }
+        self.commit_continuation(request, turn_id, now_ms)
+    }
+
+    fn commit_continuation(
+        &mut self,
+        request: ContinuationRequest,
+        turn_id: TurnId,
+        now_ms: i64,
+    ) -> Result<IdempotentMutation<ContinueTurnReceipt>, DomainError> {
         let ContinuationRequest {
             submission,
             hidden_model_guidance,
@@ -603,6 +641,20 @@ impl SessionDocument {
                 reason: "api_terminal_order",
             });
         }
+        // Stop is session-scoped (no turn id). Its event order, never the wall clock, cancels an unbound resume.
+        // 停止是会话级事件（无回合编号）。用事件顺序判定未绑定的继续已取消，不依赖时钟。
+        let state = self.collaboration_state();
+        let stop_seq = state
+            .run_control_history
+            .last()
+            .filter(|transition| {
+                matches!(
+                    transition.state,
+                    CollaborationRunControl::MainOnly | CollaborationRunControl::MainAndSubagents
+                )
+            })
+            .and_then(|transition| state.operations.get(&transition.operation_id))
+            .map(|operation| operation.event_seq);
         if self.events.iter().any(|event| {
             event.turn_id == Some(turn_id)
                 && event.seq.value() > terminal_event.seq.value()
@@ -611,13 +663,15 @@ impl SessionDocument {
                             ApiPurposeKind::Compaction | ApiPurposeKind::QuestionExecution))
                     || matches!(
                         event.event,
-                        EventBody::TurnBoundary(_)
-                            | EventBody::TurnStats(_)
-                            | EventBody::ExecutionControl(ExecutionControlEvent {
-                                control_kind: ExecutionControlKind::TurnResumed,
-                                ..
-                            })
-                    ))
+                        EventBody::TurnBoundary(_) | EventBody::TurnStats(_)
+                    )
+                    || (matches!(
+                        event.event,
+                        EventBody::ExecutionControl(ExecutionControlEvent {
+                            control_kind: ExecutionControlKind::TurnResumed,
+                            ..
+                        })
+                    ) && stop_seq.is_none_or(|seq| seq <= event.seq)))
         }) {
             return Err(DomainError::ContinuationNotEligible {
                 reason: "terminal_boundary_superseded",

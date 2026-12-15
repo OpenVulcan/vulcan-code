@@ -91,6 +91,174 @@ async fn reserved_child(
     child
 }
 
+#[tokio::test]
+async fn child_stop_survives_parent_resume_before_cold_recovery() {
+    use vulcan_session_core::v1::collaboration::{
+        CollaborationChildTaskTerminalOutcome, SetRunControlInput,
+    };
+    let (_root, invocation, _target, _) = message_fixture(false).await;
+    let parent = &invocation.source_handle;
+    let label = "old-tree-stop";
+    let child = reserved_child(&invocation, parent, label).await;
+    start_api_at(&child, 6);
+    parent
+        .set_collaboration_run_control_durable(SetRunControlInput {
+            operation_id: CollaborationOperationId::try_new("tree-stop").unwrap(),
+            state: CollaborationRunControl::MainAndSubagents,
+            changed_at_ms: 7,
+        })
+        .unwrap();
+    parent
+        .mutate_durable(
+            SessionMutationAdmission::ExistingTurn,
+            SessionFlushReason::ApiCompleted,
+            |doc| doc.interrupt_active_api(8),
+        )
+        .unwrap();
+    parent
+        .continue_turn(
+            vulcan_session_core::v1::document::ContinuationRequest::new(
+                ClientActionId::try_new("early-resume").unwrap(),
+                "",
+                vec![],
+            ),
+            9,
+        )
+        .unwrap();
+    let registry = Arc::new(SessionRuntimeRegistry::default());
+    invocation.state.lock().unwrap().session_runtime_registry = registry.clone();
+    recover_tree_with_missing_main_hook(&invocation).await;
+    let execution = CollaborationExecutionId::try_new(label).unwrap();
+    let recovered = registry.get(parent.session_id()).unwrap();
+    recovered
+        .read_full_durable(|doc| {
+            assert_eq!(
+                doc.collaboration_run_control(),
+                CollaborationRunControl::Running
+            );
+            assert_eq!(
+                doc.collaboration_state().child_tasks[&execution].terminal_outcome,
+                Some(CollaborationChildTaskTerminalOutcome::Stopped)
+            );
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn child_projection_waits_for_unpublished_parent_result() {
+    let (_root, invocation, _target, _) = message_fixture(false).await;
+    let parent = &invocation.source_handle;
+    let label = "pending-publication";
+    let child = reserved_child(&invocation, parent, label).await;
+    let execution = CollaborationExecutionId::try_new(label).unwrap();
+    child
+        .mutate_durable(
+            SessionMutationAdmission::ExistingTurn,
+            SessionFlushReason::DisplayBoundary,
+            |doc| {
+                doc.fail_execution_boundary_and_close_turn(
+                    "test_failure",
+                    Some("original failure"),
+                    7,
+                )
+            },
+        )
+        .unwrap();
+    let input = child
+        .read_full_durable(|doc| doc.recover_child_task_non_success_input(execution.clone()))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    parent
+        .mutate_durable(
+            SessionMutationAdmission::ExistingTurn,
+            SessionFlushReason::ApiCompleted,
+            |doc| doc.interrupt_active_api(8),
+        )
+        .unwrap();
+    // Capture the precise interval between the publisher releasing its lock and the writer completing.
+    // 固定发布锁已释放、存储写入尚未完成的时序。
+    parent
+        .mutate_in_memory(
+            SessionMutationAdmission::ControlPlane,
+            SessionFlushReason::SubagentReturned,
+            |doc| doc.record_child_task_non_success(input, 9),
+        )
+        .unwrap();
+    assert!(
+        parent
+            .read(|doc| doc.memory_revision() > doc.durable_revision())
+            .unwrap()
+    );
+    project_collaboration_before_api(&invocation.state, parent, 10)
+        .await
+        .unwrap();
+    let revision = parent.read(|doc| doc.durable_revision()).unwrap();
+    project_collaboration_before_api(&invocation.state, parent, 11)
+        .await
+        .unwrap();
+    parent
+        .read_full_durable(|doc| {
+            assert_eq!(doc.durable_revision(), revision);
+            assert!(
+                doc.collaboration_state().child_tasks[&execution]
+                    .non_success_projection
+                    .is_some()
+            );
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn child_late_failure_after_parent_failure_does_not_reopen_or_retry() {
+    use vulcan_session_core::v1::collaboration::CollaborationChildTaskTerminalOutcome;
+    let (_root, invocation, _target, _) = message_fixture(false).await;
+    let parent = &invocation.source_handle;
+    let label = "late-failure";
+    let child = reserved_child(&invocation, parent, label).await;
+    parent
+        .mutate_durable(
+            SessionMutationAdmission::ExistingTurn,
+            SessionFlushReason::DisplayBoundary,
+            |doc| doc.fail_execution_boundary_and_close_turn("test_failure", None, 7),
+        )
+        .unwrap();
+    let revision = parent.read(|doc| doc.durable_revision()).unwrap();
+    let mailbox = vulcan_session_boundary::SubagentMailboxEvent {
+        parent_thread_id: parent.session_id().into(),
+        parent_turn_id: None,
+        child_thread_id: child.session_id().into(),
+        kind: vulcan_session_boundary::SubagentMailboxEventKind::Failed,
+        timestamp_ms: 8,
+        payload: serde_json::json!({"error_text":"late failure"}),
+    };
+    for now in [8, 9] {
+        assert!(
+            !crate::agent_stream::non_success::publish_non_success(
+                parent, &child, label, &mailbox, now
+            )
+            .unwrap()
+        );
+    }
+    let execution = CollaborationExecutionId::try_new(label).unwrap();
+    parent
+        .read_full_durable(|doc| {
+            let record = &doc.collaboration_state().child_tasks[&execution];
+            assert_eq!(doc.durable_revision(), revision);
+            assert_eq!(
+                record.terminal_outcome,
+                Some(CollaborationChildTaskTerminalOutcome::Stopped)
+            );
+            assert!(record.non_success_result.is_none());
+        })
+        .unwrap();
+    child
+        .read_full_durable(|doc| {
+            assert!(doc.active_turn().is_none_or(|turn| turn.closed));
+        })
+        .unwrap();
+}
+
 /// A cold root scan repairs a grandchild outbox using durable two-level ownership and real files.
 /// 冷根扫描使用可靠两层归属及真实文件修复孙代理出站箱。
 /// Assertions prove cold handle replacement, exact original delivery and replay idempotence.
@@ -356,6 +524,40 @@ async fn session_collaboration_startup_settles_persisted_child_stop() {
                 .unwrap(),
             revisions.1
         );
+        if stop_parent {
+            let handle = registry.get(invocation.source_session_id).unwrap();
+            if handle.read(|doc| doc.active_api().is_some()).unwrap() {
+                handle
+                    .mutate_durable(
+                        SessionMutationAdmission::ExistingTurn,
+                        SessionFlushReason::ApiCompleted,
+                        |doc| doc.interrupt_active_api(now_ms().unwrap()),
+                    )
+                    .unwrap();
+            }
+            let request = vulcan_session_core::v1::document::ContinuationRequest::new(
+                ClientActionId::try_new("continue-after-tree-stop").unwrap(),
+                "",
+                vec![],
+            );
+            handle.continue_turn(request, now_ms().unwrap()).unwrap();
+            project_collaboration_before_api(&invocation.state, &handle, now_ms().unwrap())
+                .await
+                .unwrap();
+            handle
+                .read_full_durable(|doc| {
+                    assert_eq!(
+                        doc.collaboration_run_control(),
+                        CollaborationRunControl::Running
+                    );
+                    assert!(
+                        doc.collaboration_state().child_tasks[&execution]
+                            .non_success_projection
+                            .is_some()
+                    );
+                })
+                .unwrap();
+        }
     }
 }
 

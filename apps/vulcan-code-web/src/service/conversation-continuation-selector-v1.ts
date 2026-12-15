@@ -98,8 +98,17 @@ export function selectConversationContinueCandidateV1(
 
   // Auxiliary work does not supersede the business boundary or undo an admitted Continue action.
   // 辅助工作不会替代业务边界，也不能撤销已准入的 Continue 动作。
+  // Session-level Stop events have no turn_id. Only a later explicit stop releases a claimed action.
+  // 会话级停止事件没有 turn_id，只有后续明确停止才能释放已领取的动作。
+  let claimedSeq: number | null = null;
+  let stopSeq: number | null = null;
   for (const summary of snapshot.events) {
-    if (summary.seq <= terminalStats.seq || summary.turn_id !== openTurnId) continue;
+    if (summary.seq <= terminalStats.seq) continue;
+    if (summary.event.kind === "collaboration" && summary.event.after_state.kind === "run_control") {
+      const state = summary.event.after_state.transition.state;
+      stopSeq = state === "main_only" || state === "main_and_subagents" ? summary.seq : null;
+    }
+    if (summary.turn_id !== openTurnId) continue;
     if (summary.event.kind === "api_started" && isBusinessApiPurpose(summary.event.purpose)) return null;
     if (
       summary.event.kind === "execution_control"
@@ -108,9 +117,10 @@ export function selectConversationContinueCandidateV1(
         || summary.event.control_kind === "turn_resumed"
       )
     ) {
-      return null;
+      claimedSeq = summary.seq;
     }
   }
+  if (claimedSeq !== null && (stopSeq === null || stopSeq <= claimedSeq)) return null;
 
   // uiIdentity is an unambiguous JSON tuple and never becomes transport authorization.
   // uiIdentity 是无歧义 JSON 元组，绝不会成为传输授权信息。
@@ -120,6 +130,7 @@ export function selectConversationContinueCandidateV1(
     openTurnId,
     terminalStats.seq,
     terminalStats.event_revision,
+    ...(claimedSeq === null ? [] : [stopSeq]),
   ]);
   return {
     ui_identity: uiIdentity,

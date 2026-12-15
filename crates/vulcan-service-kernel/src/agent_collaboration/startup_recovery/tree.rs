@@ -294,7 +294,7 @@ pub(super) async fn load_selected(
                 }
             }
             parent
-                .read(|document| {
+                .read_resident_durable(|document| {
                     document.segment_generation() == parent_generation
                         && document.durable_revision() == document.memory_revision()
                         && records.iter().all(|record| {

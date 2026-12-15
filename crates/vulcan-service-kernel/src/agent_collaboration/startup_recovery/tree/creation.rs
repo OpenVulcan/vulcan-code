@@ -62,11 +62,12 @@ pub(in crate::agent_collaboration::startup_recovery) fn publish_missing(
     // Explicit tree stop cancels the unpublished reservation; archival alone only defers work.
     // 明确整树停止取消尚未发布的预留；单独归档仅延后工作。
     let parent_stopped = parent
-        .read_full_durable(|document| {
-            matches!(
-                document.collaboration_run_control(),
-                CollaborationRunControl::Stopped | CollaborationRunControl::MainAndSubagents
-            )
+        .read_resident_durable(|document| {
+            super::super::native_results::reservation_was_stopped(document, record)
+                || matches!(
+                    document.collaboration_run_control(),
+                    CollaborationRunControl::Stopped | CollaborationRunControl::MainAndSubagents
+                )
         })
         .map_err(|error| error.to_string())?;
     if root_stopped || parent_stopped {

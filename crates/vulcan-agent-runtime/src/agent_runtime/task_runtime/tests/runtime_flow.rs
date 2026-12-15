@@ -602,6 +602,28 @@ async fn active_task_run_reservation_preserves_newer_execution_owner() {
     );
 }
 
+#[tokio::test]
+async fn failed_parent_cancels_only_its_exact_child_execution() {
+    let runtime = Arc::new(TaskRuntime::new());
+    let task_id = Uuid::new_v4();
+    let owner = runtime.reserve_active_task_run(task_id, "new").unwrap();
+    assert!(
+        !runtime
+            .cancel_failed_parent_execution(task_id, "old")
+            .unwrap()
+    );
+    let pending = tokio::spawn(std::future::pending::<()>());
+    owner.attach_abort_handle(pending.abort_handle()).unwrap();
+    tokio::task::yield_now().await;
+    assert!(!pending.is_finished());
+    assert!(
+        runtime
+            .cancel_failed_parent_execution(task_id, "new")
+            .unwrap()
+    );
+    assert!(pending.await.unwrap_err().is_cancelled());
+}
+
 /// Verifies a stop request made during prestart aborts the provider future once its handle attaches.
 /// 验证启动前阶段发出的停止请求会在 Provider future 句柄附加后立即中止它。
 #[tokio::test]

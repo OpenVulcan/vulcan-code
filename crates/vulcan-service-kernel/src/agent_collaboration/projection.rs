@@ -534,7 +534,7 @@ async fn project_child_task_result(
             // Recheck local source proof and original turn after acquiring lifecycle admission.
             // 取得生命周期准入后重查本地来源凭据和原回合。
             let eligible = parent_for_write
-                .read(|document| {
+                .read_resident_durable(|document| {
                     let Some(current) = document
                         .collaboration_state()
                         .child_tasks

@@ -24,7 +24,7 @@ pub(in crate::agent_collaboration) fn load(
 ) -> Result<Arc<SessionHandle>, String> {
     let child_id = Uuid::parse_str(locator.session_id()).map_err(|error| error.to_string())?;
     let root_available = root
-        .read_full_durable(|document| {
+        .read_resident_durable(|document| {
             if document.segment_generation() != root_generation {
                 return Err(String::from(
                     "Resumption recovery root generation was replaced.",
@@ -38,7 +38,7 @@ pub(in crate::agent_collaboration) fn load(
         })
         .map_err(|error| error.to_string())??;
     let intent = parent
-        .read_full_durable(|document| {
+        .read_resident_durable(|document| {
             if !root_available
                 || document.metadata.archived_at_ms.is_some()
                 || matches!(
@@ -59,7 +59,9 @@ pub(in crate::agent_collaboration) fn load(
                     .ok_or_else(|| {
                         String::from("Resumption recovery lost its parent reservation.")
                     })?;
-                if current.state != CollaborationChildTaskState::Reserved {
+                if current.state != CollaborationChildTaskState::Reserved
+                    || super::super::native_results::reservation_was_stopped(document, current)
+                {
                     continue;
                 }
                 let Some(intent) = document

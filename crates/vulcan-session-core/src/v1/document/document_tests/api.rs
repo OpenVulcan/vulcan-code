@@ -1355,6 +1355,90 @@ fn provider_prepare_uses_active_request_and_ignores_pending_picker_intent()
     Ok(())
 }
 
+#[test]
+fn continue_after_stop_before_dispatch_recovers_pending_input_once() -> Result<(), DomainError> {
+    use crate::v1::collaboration::{
+        CollaborationOperationId, CollaborationRunControl, SetRunControlInput,
+    };
+    for state in [
+        CollaborationRunControl::MainOnly,
+        CollaborationRunControl::MainAndSubagents,
+    ] {
+        let mut doc = new_document();
+        let turn = doc.submit_root_input_fixture("continue", Vec::new(), T0)?;
+        let api = doc.start_api(
+            ApiPurposeKind::MainGeneration,
+            ApiRequestSnapshot::new("openai", "gpt-5"),
+            T0 + 1,
+        )?;
+        complete_user_interrupted(&mut doc, api, T0 + 2)?;
+        let prior = ContinuationRequest::new(ClientActionId::try_new("prior")?, "", vec![]);
+        doc.continue_open_turn(prior.clone(), T0 + 3)?;
+        assert!(!doc.open_turn_awaits_continue());
+        doc.add_pending_in_turn_input(
+            ClientInputSubmission::new(ClientActionId::try_new("pending")?, "pending", vec![]),
+            T0 + 4,
+        )?;
+        doc.set_collaboration_run_control(SetRunControlInput {
+            operation_id: CollaborationOperationId::try_new("stop-before-api")?,
+            state,
+            changed_at_ms: T0 + 4,
+        })?;
+        let restore = |doc: &SessionDocument| {
+            SessionDocument::from_parts(
+                doc.metadata.clone(),
+                doc.runtime_lock.clone(),
+                doc.compactions.clone(),
+                doc.segment_catalog().to_vec(),
+                doc.events().to_vec(),
+            )
+        };
+        let mut cold = restore(&doc)?;
+        assert!(cold.open_turn_awaits_continue());
+        assert!(!cold.continue_open_turn(prior, T0 + 5)?.changed());
+        assert_eq!(cold.collaboration_run_control(), state);
+        assert!(
+            cold.start_api(
+                ApiPurposeKind::Continue,
+                ApiRequestSnapshot::new("openai", "gpt-5"),
+                T0 + 5
+            )
+            .is_err()
+        );
+        let next = ContinuationRequest::new(ClientActionId::try_new("next")?, "supplement", vec![]);
+        assert_eq!(
+            cold.continue_open_turn(next.clone(), T0 + 6)?
+                .into_value()
+                .turn_id,
+            turn
+        );
+        assert_eq!(
+            cold.collaboration_run_control(),
+            CollaborationRunControl::Running
+        );
+        assert!(!cold.continue_open_turn(next, T0 + 7)?.changed());
+        assert!(!cold.open_turn_awaits_continue());
+        assert!(cold.metadata.input_state.pending_in_turn_inputs.is_empty());
+        let texts = cold
+            .events()
+            .iter()
+            .filter_map(|event| match &event.event {
+                EventBody::UserInput(input) => Some(input.text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["continue", "pending", "supplement"]);
+        let mut cold = restore(&cold)?;
+        cold.start_api(
+            ApiPurposeKind::Continue,
+            ApiRequestSnapshot::new("openai", "gpt-5"),
+            T0 + 8,
+        )?;
+        restore(&cold)?;
+    }
+    Ok(())
+}
+
 /// A Continue action binds exactly one API and transport observation survives restart.
 /// 一次 Continue 动作只绑定一个 API，且 transport 观察事实可跨重启恢复。
 #[test]

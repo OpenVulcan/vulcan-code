@@ -597,8 +597,8 @@ pub(crate) fn clear_all_webui_subagent_completion_gate_ignored_for_task(
         .retain(|execution_key| execution_key.task_id != task_id);
 }
 
-/// Marks the provided running WebUI subagent tasks as stopped and clears their live listener routes.
-/// 将给定的 WebUI 运行中子代理标记为已停止，并清理它们的实时监听路由。
+/// Marks the provided running WebUI subagent tasks as stopped without revoking terminal ownership.
+/// 将给定的 WebUI 运行中子代理标记为已停止，保留终态发布权。
 pub(crate) fn mark_webui_subagent_tasks_stopped_in_state(
     guard: &mut ServiceBridgeState,
     task_ids: &[(SessionId, SessionId)],
@@ -610,8 +610,8 @@ pub(crate) fn mark_webui_subagent_tasks_stopped_in_state(
                 entry.task_state.result_text = SUBAGENT_TASK_STOPPED_SUMMARY_TEXT.to_string();
             }
         }
-        guard.detached_subagent_task_listeners.remove(task_id);
-        clear_all_webui_subagent_completion_gate_ignored_for_task(guard, *task_id);
+        // Cancellation still delivers a terminal mailbox. Only its exact listener can settle the reservation.
+        // 取消仍会送达终态邮箱，只有对应监听器才能结算预留。
         // Stopping execution is not a new user turn and must retain closed siblings for inspection.
         // 停止执行不代表新用户回合，必须保留已关闭的兄弟任务供查看。
         if guard.active_subagent_panel.is_some_and(|selection| {
