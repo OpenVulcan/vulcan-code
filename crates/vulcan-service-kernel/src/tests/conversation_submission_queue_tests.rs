@@ -244,6 +244,27 @@ fn idle_parent_submission_respects_durable_child_ownership() {
             })
             .unwrap();
         document.interrupt_active_api_for_process(7).unwrap();
+        document.project_persisted_interruptions().unwrap();
+        if matches!(
+            child_state,
+            Some(CollaborationChildTaskState::Reserved | CollaborationChildTaskState::Active)
+        ) {
+            use vulcan_session_core::v1::collaboration::{
+                CollaborationRunControl, SetRunControlInput,
+            };
+            document
+                .set_collaboration_run_control(SetRunControlInput {
+                    operation_id: CollaborationOperationId::try_new("manual-stop").unwrap(),
+                    state: if child_state == Some(CollaborationChildTaskState::Reserved) {
+                        CollaborationRunControl::MainOnly
+                    } else {
+                        CollaborationRunControl::MainAndSubagents
+                    },
+                    changed_at_ms: 7,
+                })
+                .unwrap();
+            assert_eq!(document.paused_parent_turn(), Some(parent_turn));
+        }
         // Reconstruct persisted facts without a parent stream or a subagent runtime mirror.
         // 重建持久事实，不创建父级活动流或子代理运行时镜像。
         document.rebuild_derived_state().unwrap();
@@ -320,6 +341,29 @@ fn idle_parent_submission_respects_durable_child_ownership() {
             );
             let accepted = commit_existing_submission_v1_queue(&handle, &submission, 9).unwrap();
             assert!(accepted.changed);
+            assert_eq!(
+                evaluate_existing_submission_queue(
+                    &state,
+                    &workspace_snapshot,
+                    Some(session_id),
+                    Some(&handle),
+                    &ConversationSubmissionMode::Continuation,
+                )
+                .unwrap(),
+                ExistingSubmissionQueueDecision::StartImmediately,
+                "a queued successor cannot block recovery of its parent"
+            );
+            assert_eq!(
+                evaluate_existing_submission_queue(
+                    &state,
+                    &workspace_snapshot,
+                    Some(session_id),
+                    Some(&handle),
+                    &ConversationSubmissionMode::UserPrompt,
+                )
+                .unwrap(),
+                ExistingSubmissionQueueDecision::Queue { session_id },
+            );
             assert!(
                 !commit_existing_submission_v1_queue(&handle, &submission, 10)
                     .unwrap()
@@ -348,7 +392,20 @@ fn idle_parent_submission_respects_durable_child_ownership() {
                     assert_eq!(accepted_input.resource_ids, submission.resource_ids);
                     let mut reloaded = document.clone();
                     reloaded.rebuild_derived_state().unwrap();
-                    assert_eq!(reloaded.metadata.input_state.queued_inputs.len(), 1);
+                    let queued = reloaded.metadata.input_state.queued_inputs.clone();
+                    assert_eq!(queued.len(), 1);
+                    reloaded
+                        .continue_open_turn(
+                            vulcan_session_core::v1::ContinuationRequest::new(
+                                ClientActionId::try_new("resume-before-successor").unwrap(),
+                                "",
+                                vec![],
+                            ),
+                            11,
+                        )
+                        .unwrap();
+                    assert_eq!(reloaded.active_turn().unwrap().turn_id, parent_turn);
+                    assert_eq!(reloaded.metadata.input_state.queued_inputs, queued);
                 })
                 .unwrap();
             assert_eq!(backend.flush_count.load(Ordering::SeqCst), 1);

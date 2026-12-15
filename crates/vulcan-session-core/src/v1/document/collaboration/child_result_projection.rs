@@ -17,6 +17,42 @@ impl SessionDocument {
         execution_id: CollaborationExecutionId,
         now_ms: i64,
     ) -> Result<IdempotentMutation<CollaborationChildTaskResultProjection>, DomainError> {
+        self.project_child_report(execution_id, now_ms, false)
+    }
+
+    // Only a user-admitted successor may finalize paused reports. The execution, source
+    // revision and original receiving turn remain subject to normal projection checks.
+    // 仅用户准入的后继回合可完成暂停报告，执行、来源修订和原接收回合仍须正常校验。
+    pub(in crate::v1::document) fn project_child_reports_before_replacement(
+        &mut self,
+        turn_id: TurnId,
+        now_ms: i64,
+    ) -> Result<(), DomainError> {
+        let mut pending = self
+            .collaboration_state()
+            .child_tasks
+            .values()
+            .filter(|task| task.parent_turn_id == turn_id && task.non_success_projection.is_none())
+            .filter_map(|task| {
+                Some((
+                    task.non_success_result.as_ref()?.event_seq,
+                    task.execution_id.clone(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        pending.sort_by_key(|(seq, _)| *seq);
+        for (_, execution) in pending {
+            self.project_child_report(execution, now_ms, true)?;
+        }
+        Ok(())
+    }
+
+    fn project_child_report(
+        &mut self,
+        execution_id: CollaborationExecutionId,
+        now_ms: i64,
+        replacing_turn: bool,
+    ) -> Result<IdempotentMutation<CollaborationChildTaskResultProjection>, DomainError> {
         validate_timestamp("collaboration.child_result.projected_at_ms", now_ms)?;
         // Resolve the exact original execution rather than the physical child's newest run.
         // 解析精确原执行，不使用物理子会话最新运行。
@@ -42,7 +78,8 @@ impl SessionDocument {
         }
         if self.durable_revision < result.parent_revision
             || task.parent_segment_generation != self.segment_generation()
-            || self.collaboration_run_control() != CollaborationRunControl::Running
+            || (!replacing_turn
+                && self.collaboration_run_control() != CollaborationRunControl::Running)
             || self.active_turn().is_none_or(|turn| {
                 turn.closed
                     || turn.turn_id != task.parent_turn_id

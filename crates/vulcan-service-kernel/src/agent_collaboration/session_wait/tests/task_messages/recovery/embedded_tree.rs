@@ -132,6 +132,23 @@ async fn child_stop_survives_parent_resume_before_cold_recovery() {
     recover_tree_with_missing_main_hook(&invocation).await;
     let execution = CollaborationExecutionId::try_new(label).unwrap();
     let recovered = registry.get(parent.session_id()).unwrap();
+    // The pre-exit resume had no bound API. Only a new explicit action can start it now.
+    // 退出前的继续未绑定请求，重启后只能由新的显式动作启动。
+    assert!(
+        recovered
+            .read_full_durable(|doc| doc.open_turn_awaits_continue())
+            .unwrap()
+    );
+    recovered
+        .continue_turn(
+            vulcan_session_core::v1::document::ContinuationRequest::new(
+                ClientActionId::try_new("after-restart").unwrap(),
+                "",
+                vec![],
+            ),
+            10,
+        )
+        .unwrap();
     recovered
         .read_full_durable(|doc| {
             assert_eq!(
@@ -759,7 +776,28 @@ async fn session_collaboration_startup_recovers_native_non_success_child() {
                     CollaborationChildTaskTerminalOutcome::Stopped
                 }
             );
-            assert!(recovered.pending_collaboration_continuation().is_some());
+            // Only an embedded owner is still running. The interrupted root retains the result
+            // until explicit resumption and cannot wake itself during startup.
+            // 仅嵌入所有者仍在运行，中断的根回合保留结果直至显式继续，启动阶段不得自行唤醒。
+            assert_eq!(
+                recovered.pending_collaboration_continuation().is_some(),
+                nested
+            );
+            if !nested {
+                assert!(recovered.open_turn_awaits_continue());
+                let mut resumed = recovered.clone();
+                resumed
+                    .continue_open_turn(
+                        vulcan_session_core::v1::document::ContinuationRequest::new(
+                            ClientActionId::try_new("after-child-terminal").unwrap(),
+                            "",
+                            vec![],
+                        ),
+                        12,
+                    )
+                    .unwrap();
+                assert!(resumed.pending_collaboration_continuation().is_some());
+            }
             // Repeating startup must not allocate another parent result revision.
             // 重复启动不能分配另一个父结果修订。
             let revision = recovered.durable_revision();

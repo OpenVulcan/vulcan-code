@@ -43,7 +43,7 @@ enum PendingPromptInsertion {
 enum QueuedPromptRoot {
     /// The original queue identity must still be admitted as a fresh turn.
     /// 原队列身份仍需准入为新回合。
-    Queued(QueuedInputIdentity),
+    Queued(QueuedInputIdentity, Option<TurnId>),
     /// The original turn is already recorded in the journal.
     /// 原回合已记录在日志中。
     Scheduled(TurnId),
@@ -273,6 +273,28 @@ fn accept_pending_prompt_insertion(
                         PendingPromptInsertion::Missing,
                     ));
                 };
+                // Never convert a forbidden replay into a same-turn insertion. Recheck the exact
+                // paused parent after acquiring exclusive dispatch admission.
+                // 禁止重放时不能转为回合内插队，取得独占派发准入后再次校验原暂停回合。
+                if let Some(turn) = document.paused_parent_turn()
+                    && !document.open_turn_awaits_continue()
+                    && document
+                        .metadata
+                        .input_state
+                        .queued_inputs
+                        .iter()
+                        .any(|row| {
+                            row.input_id == identity.input_id
+                                && row.client_action_id == identity.client_action_id
+                        })
+                {
+                    return Ok(SessionMutationChange::Unchanged(
+                        PendingPromptInsertion::NewTurn(QueuedPromptRoot::Queued(
+                            identity,
+                            Some(turn),
+                        )),
+                    ));
+                }
                 // An absent open turn requires separate root admission before dequeuing.
                 // 没有开放回合时，需在出队前单独取得根回合准入。
                 let insertion = match document
@@ -287,7 +309,7 @@ fn accept_pending_prompt_insertion(
                         ))
                     }
                     Err(DomainError::NoActiveTurn) => SessionMutationChange::Unchanged(
-                        PendingPromptInsertion::NewTurn(QueuedPromptRoot::Queued(identity)),
+                        PendingPromptInsertion::NewTurn(QueuedPromptRoot::Queued(identity, None)),
                     ),
                     Err(error) => return Err(error),
                 };
@@ -347,7 +369,7 @@ async fn dispatch_pending_prompt_root(
     // 新准入和重试均使用同一个普通队列派发器。
     let (turn_id, authorization) = match root {
         QueuedPromptRoot::Scheduled(turn_id) => (turn_id, None),
-        QueuedPromptRoot::Queued(identity) => {
+        QueuedPromptRoot::Queued(identity, parent) => {
             // Keep the reservation through durable admission and adapter startup so Stop and other submissions cannot take it over.
             // 保持预留直至可靠准入与适配器启动，避免停止和其他提交接管。
             admission =
@@ -387,9 +409,12 @@ async fn dispatch_pending_prompt_root(
                     SessionMutationAdmission::RootTurn,
                     SessionFlushReason::InputAccepted,
                     |document| {
-                        document
-                            .schedule_idle_queued_input(identity, now_ms)
-                            .map(SessionMutationChange::Changed)
+                        match parent {
+                            Some(turn) => document
+                                .schedule_queued_input_after_parent_failure(turn, identity, now_ms),
+                            None => document.schedule_idle_queued_input(identity, now_ms),
+                        }
+                        .map(SessionMutationChange::Changed)
                     },
                 )
                 .map_err(pending_prompt_insertion_error)?;
@@ -446,14 +471,19 @@ mod tests {
     /// 不接收参数。检查线协议请求顺序、重复点击和重载后的回合归属。
     #[test]
     fn failed_turn_queue_row_sends_original_input_once() {
-        run_with_service_worker_stack(verify_failed_turn_queue_dispatch);
+        run_with_service_worker_stack(|| verify_failed_turn_queue_dispatch(false));
+    }
+
+    #[test]
+    fn failed_parent_queue_row_sends_original_input_once() {
+        run_with_service_worker_stack(|| verify_failed_turn_queue_dispatch(true));
     }
 
     /// Exercises the exact selected queue item on a local Provider before and after reloading.
     /// 使用本地供应商检验所选队列项在重载前后的精确派发。
     /// Takes no arguments and finishes after the wire and durable state assertions.
     /// 不接收参数，完成线协议和持久状态断言后返回。
-    async fn verify_failed_turn_queue_dispatch() {
+    async fn verify_failed_turn_queue_dispatch(parent: bool) {
         use crate::agent_collaboration::compaction_test_https as https;
         use vulcan_provider_adapters::{CredentialConnection, CredentialMode, PublicAiRuntime};
         use vulcan_session_core::v1::config::ActiveRequestConfig;
@@ -605,12 +635,54 @@ mod tests {
                 SessionMutationAdmission::ExistingTurn,
                 SessionFlushReason::DisplayBoundary,
                 |document| {
-                    assert!(document.fail_execution_boundary_and_close_turn(
-                        "provider_request_preparation_unstable",
-                        None,
-                        7,
-                    )?);
-                    Ok(())
+                    document.apply_atomic_transition(|document| {
+                        if parent {
+                            use vulcan_session_core::v1::{
+                                ActivateChildTaskInput, CollaborationChildTaskTerminalOutcome,
+                                CollaborationExecutionId, CollaborationOperationId,
+                                CollaborationParticipant, ReserveChildTaskInput, SubagentTaskId,
+                                TerminalChildTaskInput,
+                            };
+                            let execution_id =
+                                CollaborationExecutionId::try_new("child-execution")?;
+                            let task_id = SubagentTaskId::try_new("child-task")?;
+                            document.reserve_child_task(ReserveChildTaskInput {
+                                operation_id: CollaborationOperationId::try_new("reserve")?,
+                                source_tool_name: "spawn_agent".into(),
+                                execution_id: execution_id.clone(),
+                                task_id: task_id.clone(),
+                                parent_turn_id: inserted.turn_id,
+                                child: CollaborationParticipant::new(
+                                    uuid::Uuid::new_v4().to_string(),
+                                    session_id.to_string(),
+                                    document.metadata.project_tag.clone(),
+                                    1,
+                                    None,
+                                    Some(task_id.clone()),
+                                )?,
+                                reserved_at_ms: 7,
+                            })?;
+                            document.activate_child_task(ActivateChildTaskInput {
+                                operation_id: CollaborationOperationId::try_new("activate")?,
+                                execution_id: execution_id.clone(),
+                                task_id: task_id.clone(),
+                                active_at_ms: 7,
+                            })?;
+                            document.terminal_child_task(TerminalChildTaskInput {
+                                operation_id: CollaborationOperationId::try_new("finish")?,
+                                execution_id,
+                                task_id,
+                                outcome: CollaborationChildTaskTerminalOutcome::Completed,
+                                terminal_at_ms: 7,
+                            })?;
+                        }
+                        assert!(document.settle_business_execution_failure(
+                            "provider_request_preparation_unstable",
+                            None,
+                            7,
+                        )?);
+                        Ok(())
+                    })
                 },
             )
             .unwrap();

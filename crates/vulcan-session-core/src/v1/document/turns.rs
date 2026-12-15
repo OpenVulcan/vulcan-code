@@ -677,6 +677,8 @@ impl SessionDocument {
                 reason: "terminal_boundary_superseded",
             });
         }
+        // A parent pause owns result delivery only. It cannot override transport replay safety.
+        // 父回合暂停仅保留结果交付权，不能覆盖传输层的重放安全判定。
         if terminal.continuation_eligibility == ContinuationEligibility::Allowed {
             Ok(())
         } else {

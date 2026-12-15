@@ -3097,7 +3097,7 @@ impl SessionDocument {
 
     /// Publishes exactly one run-control event; stop callers own the surrounding task settlement.
     /// 仅发布一条运行控制事件；停止调用方负责外层任务结算。
-    fn set_collaboration_run_control_one(
+    pub(super) fn set_collaboration_run_control_one(
         &mut self,
         input: SetRunControlInput,
     ) -> Result<IdempotentMutation<CollaborationRunControlReceipt>, DomainError> {

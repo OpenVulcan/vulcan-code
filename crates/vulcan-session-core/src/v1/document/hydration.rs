@@ -879,6 +879,7 @@ impl SessionDocument {
         } else {
             0
         };
+        projected += u32::from(self.recover_interrupted_execution(now_ms)?);
         if let Some(turn) = self
             .active_turn
             .as_ref()

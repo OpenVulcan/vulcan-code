@@ -266,10 +266,14 @@ async fn settle_stopped_task_messages(
                 SessionFlushReason::MetadataChanged,
                 move |document| {
                     let stopped = document.metadata.archived_at_ms.is_some()
+                        || (document.collaboration_run_control()
+                            == CollaborationRunControl::MainOnly
+                            && !document
+                                .active_turn()
+                                .is_some_and(|turn| document.parent_failure_paused(turn.turn_id)))
                         || matches!(
                             document.collaboration_run_control(),
                             CollaborationRunControl::Stopped
-                                | CollaborationRunControl::MainOnly
                                 | CollaborationRunControl::MainAndSubagents
                         );
                     if !stopped {

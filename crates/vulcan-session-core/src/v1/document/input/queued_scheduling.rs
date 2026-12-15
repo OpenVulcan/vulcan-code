@@ -63,18 +63,51 @@ impl SessionDocument {
         }
 
         self.apply_atomic_transition(|document| {
-            // The selected input and its run permission become durable in the same revision.
-            // 选中的输入及其运行许可在同一个修订中持久化。
-            let (turn_id, _, _) = document.schedule_queued_input_batch(&[&identity], now_ms)?;
-            document.set_collaboration_run_control(SetRunControlInput {
-                operation_id: CollaborationOperationId::try_new(format!(
-                    "idle-queued-input-running:{}",
-                    turn_id.value()
-                ))?,
-                state: CollaborationRunControl::Running,
-                changed_at_ms: now_ms,
-            })?;
-            Ok(turn_id)
+            document.start_selected_queued_turn(identity, now_ms)
+        })
+    }
+
+    fn start_selected_queued_turn(
+        &mut self,
+        identity: QueuedInputIdentity,
+        now_ms: i64,
+    ) -> Result<TurnId, DomainError> {
+        // The selected input and its run permission become durable in the same revision.
+        // 选中的输入及其运行许可在同一个修订中持久化。
+        let (turn_id, _, _) = self.schedule_queued_input_batch(&[&identity], now_ms)?;
+        self.set_collaboration_run_control(SetRunControlInput {
+            operation_id: CollaborationOperationId::try_new(format!(
+                "idle-queued-input-running:{}",
+                turn_id.value()
+            ))?,
+            state: CollaborationRunControl::Running,
+            changed_at_ms: now_ms,
+        })?;
+        Ok(turn_id)
+    }
+
+    /// Admits a manually selected queue row when the failed parent may not replay.
+    /// 失败父回合禁止重放时，接纳用户手动选择的队列项。
+    pub fn schedule_queued_input_after_parent_failure(
+        &mut self,
+        expected_turn: TurnId,
+        identity: QueuedInputIdentity,
+        now_ms: i64,
+    ) -> Result<TurnId, DomainError> {
+        validate_timestamp("updated_at_ms", now_ms)?;
+        if self.paused_parent_turn() != Some(expected_turn)
+            || self.open_turn_awaits_continue()
+            || self.active_api().is_some()
+            || self.terminal_settlement_record().is_some()
+            || self.metadata.archived_at_ms.is_some()
+        {
+            return Err(DomainError::CollaborationStateViolation {
+                field: "pending_input.parent_recovery",
+            });
+        }
+        self.apply_atomic_transition(|document| {
+            document.close_for_user_successor(now_ms)?;
+            document.start_selected_queued_turn(identity, now_ms)
         })
     }
 

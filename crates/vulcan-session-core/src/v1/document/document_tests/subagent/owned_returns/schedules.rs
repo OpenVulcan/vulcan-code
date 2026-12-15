@@ -9,6 +9,7 @@ enum Step {
     StopMain,
     StopTree,
     FailParent,
+    CloseParent,
     Reload,
     Stale,
     WrongGeneration,
@@ -30,6 +31,7 @@ fn drive(fixture: &Fixture, steps: &[Step]) -> Result<(), String> {
     let mut closed = false;
     let mut pending = false;
     let mut admitted = false;
+    let mut resumed = false;
     let mut control = doc.collaboration_run_control();
     for (index, &step) in steps.iter().enumerate() {
         let now = T0 + 100 + index as i64;
@@ -86,6 +88,15 @@ fn drive(fixture: &Fixture, steps: &[Step]) -> Result<(), String> {
                     })?;
                 }
                 Step::FailParent => {
+                    doc.settle_business_execution_failure("fixture", None, now)?;
+                    if control == CollaborationRunControl::MainAndSubagents {
+                        closed = true;
+                    } else {
+                        control = CollaborationRunControl::MainOnly;
+                        assert_eq!(doc.paused_parent_turn(), Some(turn));
+                    }
+                }
+                Step::CloseParent => {
                     doc.fail_execution_boundary_and_close_turn("fixture", None, now)?;
                     closed = true;
                     if control == CollaborationRunControl::Running {
@@ -101,6 +112,18 @@ fn drive(fixture: &Fixture, steps: &[Step]) -> Result<(), String> {
                         doc.segment_catalog().to_vec(),
                         doc.events().to_vec(),
                     )?;
+                    doc.project_persisted_interruptions()?;
+                    if resumed
+                        && !closed
+                        && matches!(
+                            control,
+                            CollaborationRunControl::Running
+                                | CollaborationRunControl::NaturallyIdle
+                        )
+                    {
+                        control = CollaborationRunControl::MainOnly;
+                    }
+                    assert_eq!(doc.project_persisted_interruptions()?, 0);
                 }
                 Step::Continue if !closed => {
                     let action =
@@ -108,6 +131,7 @@ fn drive(fixture: &Fixture, steps: &[Step]) -> Result<(), String> {
                     doc.continue_open_turn(action.clone(), now)?;
                     assert!(!doc.continue_open_turn(action, now)?.changed());
                     admitted = pending;
+                    resumed = true;
                     if matches!(
                         control,
                         CollaborationRunControl::MainOnly
@@ -142,6 +166,16 @@ fn drive(fixture: &Fixture, steps: &[Step]) -> Result<(), String> {
         };
         assert_eq!(task.terminal_outcome, expected);
         assert_eq!(doc.collaboration_run_control(), control);
+        assert_eq!(
+            doc.open_turn_awaits_continue(),
+            !closed
+                && (!resumed
+                    || matches!(
+                        control,
+                        CollaborationRunControl::MainOnly
+                            | CollaborationRunControl::MainAndSubagents
+                    ))
+        );
         assert_eq!(
             doc.completion_obligations(turn)
                 .open_child_task_ids
@@ -182,7 +216,11 @@ fn schedules(count: u64) -> Result<(), DomainError> {
             Retry,
             StopMain,
             StopTree,
-            FailParent,
+            if offset % 4 == 0 {
+                CloseParent
+            } else {
+                FailParent
+            },
             Reload,
             Stale,
             WrongGeneration,

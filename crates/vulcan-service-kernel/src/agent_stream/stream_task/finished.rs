@@ -357,14 +357,25 @@ pub(super) async fn handle_finished_stream_event(
     );
     // A successful ApiStats cannot hide a later host projection failure; that failure needs its own durable boundary.
     // 成功 ApiStats 不能掩盖随后发生的宿主投影失败；该失败需要独立的可靠边界。
-    let v1_terminal_authority_persisted = v1_api_terminal_satisfies_report(
-        v1_api_terminal_receipt.is_some(),
-        api_terminal_failure_persisted,
-        terminal_error.is_some(),
-    );
+    // Pause only after the final report: physical retry attempts do not relinquish the parent.
+    // 仅在最终报告后暂停，物理重试期间父任务仍持有执行权。
+    let failed_parent = api_terminal_failure_persisted && registered_session_v1_handle_from_state(task_state, finished_session_id)
+        .and_then(|handle| handle.read(|document| document.recoverable_parent_turn().is_some()).map_err(|error| error.to_string()))
+        .unwrap_or_else(|error| {
+            tracing::warn!(%error, "Cannot verify parent failure ownership, retaining terminal settlement");
+            true
+        });
+    let v1_terminal_authority_persisted = !failed_parent
+        && v1_api_terminal_satisfies_report(
+            v1_api_terminal_receipt.is_some(),
+            api_terminal_failure_persisted,
+            terminal_error.is_some(),
+        );
     // failure_reason_code distinguishes a missing terminal from a failure observed after successful API persistence.
     // failure_reason_code 区分缺失终态与成功 API 持久化后才观察到的失败。
-    let failure_reason_code = if v1_api_terminal_receipt.is_some() {
+    let failure_reason_code = if failed_parent {
+        vulcan_session_core::v1::document::SessionDocument::PARENT_PROVIDER_FAILURE
+    } else if v1_api_terminal_receipt.is_some() {
         "stream_failed_after_v1_api_terminal"
     } else {
         "stream_finished_without_v1_api_terminal"
@@ -456,7 +467,18 @@ pub(super) async fn handle_finished_stream_event(
         match registered_session_v1_handle_from_state(task_state, finished_session_id).and_then(
             |handle| {
                 handle
-                    .read(|document| document.pending_subagent_return_dispatch())
+                    .read(|document| {
+                        use vulcan_session_core::v1::collaboration::CollaborationRunControl;
+                        if matches!(
+                            document.collaboration_run_control(),
+                            CollaborationRunControl::MainOnly
+                                | CollaborationRunControl::MainAndSubagents
+                                | CollaborationRunControl::Stopped
+                        ) {
+                            return Ok(None);
+                        }
+                        document.pending_subagent_return_dispatch()
+                    })
                     .map_err(|error| error.to_string())?
                     .map_err(|error| error.to_string())
             },

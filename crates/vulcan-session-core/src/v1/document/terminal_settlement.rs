@@ -143,9 +143,11 @@ impl SessionDocument {
             });
         }
         match &record.scope {
-            TerminalSettlementScope::BusinessTurn => {
-                Ok(self.turn_has_terminal_fact(record.turn_id))
-            }
+            TerminalSettlementScope::BusinessTurn => Ok(self
+                .turn_has_terminal_fact(record.turn_id)
+                || self.has_parent_pause(
+                    &self.parent_pause_id(record.turn_id, &record.settlement_id)?,
+                )),
             TerminalSettlementScope::QuestionExecution { execution_id, .. } => {
                 // Execution identity, not the latest physical activity, owns auxiliary settlement.
                 // 执行身份而非最新物理活动拥有辅助结算。

@@ -286,6 +286,25 @@ describe("V1 conversation continuation selector", () => {
     },
   );
 
+  it.each(["main_only", "main_and_subagents"] as const)("preserves replay policy after a parent failure and %s", (state) => {
+    const control = (seq: number, operation_id: string, status: typeof state) => ({
+      ...summary(seq, {
+        kind: "collaboration", version: 1, operation_id, event_kind: "run_control_changed",
+        after_state: { kind: "run_control", transition: { operation_id, state: status, changed_at_ms: seq } },
+      }),
+      turn_id: null,
+    });
+    const pause = control(3, `parent-failure:${OPEN_TURN_ID}:1:1:settle-one`, "main_only");
+    const stop = control(4, "conversation-stop:user", state);
+    for (const policy of ["allowed", "forbidden"] as const) {
+      const events = [summary(1, apiStarted(11)), summary(2, apiStats(11, policy, "failed", "provider_error")), pause];
+      for (const history of [events, [...events, stop]]) {
+        expect(selectConversationContinueCandidateV1(snapshot(history))?.api_call_id).toBe(policy === "allowed" ? 11 : undefined);
+        expect(selectConversationContinueCandidateV1(snapshot([...history, summary(5, apiStarted(12))]))).toBeNull();
+      }
+    }
+  });
+
   it.each(["main_only", "main_and_subagents"] as const)("releases an unbound resume after %s", (state) => {
     const original = [summary(1, apiStarted(11)), summary(2, apiStats(11, "allowed"))];
     const stop = {

@@ -233,11 +233,9 @@ pub(crate) async fn persist_v1_execution_failure_boundary_for_scope(
                     }
                     // The persisted scope chooses the reducer; auxiliary failure never closes its parent.
                     // 持久化范围选择归约器；辅助失败绝不关闭其父回合。
-                    let business_turn = matches!(attempt_scope, TerminalSettlementScope::BusinessTurn)
-                        .then(|| expected_turn_id.or_else(|| document.active_turn().map(|turn| turn.turn_id))).flatten();
                     let changed = match attempt_scope {
                         TerminalSettlementScope::BusinessTurn => document
-                            .fail_execution_boundary_and_close_turn(
+                            .settle_business_execution_failure(
                                 &attempt_reason_code,
                                 attempt_detail.as_deref(),
                                 now_ms,
@@ -262,42 +260,16 @@ pub(crate) async fn persist_v1_execution_failure_boundary_for_scope(
                             )?
                         }
                     };
-                    // Derive cancellations from the same revision, including a retry of a failed flush.
-                    // 从同一修订提取取消目标，覆盖刷写失败后的重试。
-                    let stopped = document.collaboration_state().child_tasks.values()
-                        .filter(|task| Some(task.parent_turn_id) == business_turn
-                            && task.terminal_outcome == Some(vulcan_session_core::v1::collaboration::CollaborationChildTaskTerminalOutcome::Stopped)
-                            && task.non_success_result.is_none())
-                        .map(|task| (task.child.session_id.clone(), task.execution_id.clone()))
-                        .collect::<Vec<_>>();
                     Ok(if changed {
-                        crate::session_runtime_registry_v1::SessionMutationChange::Changed(stopped)
+                        crate::session_runtime_registry_v1::SessionMutationChange::Changed(())
                     } else {
-                        crate::session_runtime_registry_v1::SessionMutationChange::Unchanged(stopped)
+                        crate::session_runtime_registry_v1::SessionMutationChange::Unchanged(())
                     })
                 },
             )
             .await;
         match persistence_result {
-            Ok(receipt) => {
-                if !receipt.value.is_empty() {
-                    let runtime = task_state
-                        .lock()
-                        .map_err(|error| error.to_string())?
-                        .agent_runtime
-                        .clone();
-                    if let Some(runtime) = runtime {
-                        for (child_id, execution) in receipt.value {
-                            let child_id = SessionId::parse_str(&child_id)
-                                .map_err(|error| error.to_string())?;
-                            runtime
-                                .task_runtime
-                                .cancel_failed_parent_execution(child_id, execution.as_str())?;
-                        }
-                    }
-                }
-                return Ok(());
-            }
+            Ok(_) => return Ok(()),
             Err(crate::session_runtime_registry_v1::SessionRuntimeError::Storage(error))
                 if attempt < FAILURE_BOUNDARY_PERSIST_ATTEMPTS =>
             {

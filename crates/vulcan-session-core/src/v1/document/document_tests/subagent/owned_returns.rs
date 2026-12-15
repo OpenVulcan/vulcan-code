@@ -5,7 +5,150 @@ use super::*;
 use crate::v1::collaboration::*;
 
 mod overlap;
+mod parent_recovery;
 mod schedules;
+
+/// Losing the final report cannot auto-dispatch a failed parent's late result.
+/// 最终报告丢失不能触发失败父回合的迟到结果自动派发。
+#[test]
+fn provider_failure_or_process_exit_pauses_parent_before_late_return() -> Result<(), DomainError> {
+    for provider_terminal in [false, true] {
+        let (mut doc, turn, execution, input) = owned_return_fixture()?;
+        let request = ApiRequestSnapshot::new("openai", "gpt-5");
+        let api = doc.start_api(ApiPurposeKind::MainGeneration, request.clone(), T0 + 3)?;
+        if provider_terminal {
+            doc.complete_api_group(
+                api,
+                ApiCompletion {
+                    request,
+                    usage: UsageSnapshot::default(),
+                    status: ApiCallStatus::Failed,
+                    end_reason: Some(ApiEndReason::ProviderError),
+                    error: Some(terminal_error(ApiEndReason::ProviderError)),
+                    continuation_eligibility: ContinuationEligibility::Allowed,
+                    timing: ApiTimings::default(),
+                    provider_source: None,
+                    completed_at_ms: T0 + 4,
+                },
+            )?;
+        }
+        doc.rebuild_derived_state()?;
+        assert!(doc.project_persisted_interruptions()? > 0);
+        assert!(doc.parent_failure_paused(turn));
+        doc.complete_child_task_with_return(execution, input, T0 + 5)?;
+        assert_eq!(doc.project_persisted_interruptions()?, 0);
+        assert!(doc.open_turn_awaits_continue());
+        assert!(doc.pending_collaboration_continuation().is_none());
+        assert!(doc.pending_subagent_return_dispatch()?.is_some());
+    }
+    Ok(())
+}
+
+/// A failed execution settles exactly once, without consuming or cancelling the parent's child.
+/// 失败执行仅结算一次，不消费或取消父回合的子任务。
+#[test]
+fn failed_parent_retains_child_receipts_across_restart_and_unbound_resume()
+-> Result<(), DomainError> {
+    use crate::v1::config::{
+        TerminalSettlementRecord, TerminalSettlementScope, TerminalSettlementState,
+    };
+    for early_return in [false, true] {
+        let (mut parent, turn, execution, input) = owned_return_fixture()?;
+        parent.start_api(
+            ApiPurposeKind::MainGeneration,
+            ApiRequestSnapshot::new("openai", "gpt-5"),
+            T0 + 3,
+        )?;
+        parent.interrupt_active_api_for_process(T0 + 4)?;
+        if early_return {
+            parent.complete_child_task_with_return(execution.clone(), input.clone(), T0 + 4)?;
+        }
+        let intent = TerminalSettlementRecord {
+            session_id: parent.metadata.session_id.clone(),
+            turn_id: turn,
+            settlement_id: "settle-one".into(),
+            owner_generation: "owner-1".into(),
+            state: TerminalSettlementState::Pending,
+            reason_code: "host_error".into(),
+            scope: TerminalSettlementScope::BusinessTurn,
+            updated_at_ms: T0 + 5,
+        };
+        parent.begin_terminal_settlement(intent.clone(), T0 + 5)?;
+        assert!(parent.settle_business_execution_failure("host_error", None, T0 + 6)?);
+        assert!(!parent.turn_has_terminal_fact(turn));
+        assert!(parent.terminal_settlement_has_terminal_fact(&intent)?);
+        assert!(
+            !parent.terminal_settlement_has_terminal_fact(&TerminalSettlementRecord {
+                settlement_id: "settle-two".into(),
+                ..intent.clone()
+            })?
+        );
+        assert!(!parent.settle_business_execution_failure("host_error", None, T0 + 6)?);
+        parent.resolve_terminal_settlement(&intent.settlement_id, T0 + 7)?;
+        assert_eq!(
+            parent.collaboration_run_control(),
+            CollaborationRunControl::MainOnly
+        );
+        assert_eq!(
+            parent
+                .complete_child_task_with_return(execution.clone(), input.clone(), T0 + 8)?
+                .changed(),
+            !early_return
+        );
+        assert!(
+            !parent
+                .complete_child_task_with_return(execution, input, T0 + 9)?
+                .changed()
+        );
+        let restore = |doc: &SessionDocument| {
+            SessionDocument::from_parts(
+                doc.metadata.clone(),
+                doc.runtime_lock.clone(),
+                doc.compactions.clone(),
+                doc.segment_catalog().to_vec(),
+                doc.events().to_vec(),
+            )
+        };
+        let mut cold = restore(&parent)?;
+        assert_eq!(cold.project_persisted_interruptions()?, 0);
+        assert!(cold.open_turn_awaits_continue());
+        assert!(cold.pending_collaboration_continuation().is_none());
+        let request = |id| {
+            Ok::<_, DomainError>(ContinuationRequest::new(
+                ClientActionId::try_new(id)?,
+                "",
+                vec![],
+            ))
+        };
+        cold.continue_open_turn(request("first")?, T0 + 10)?;
+        assert!(!cold.open_turn_awaits_continue());
+        let mut cold = restore(&cold)?;
+        assert_eq!(cold.project_persisted_interruptions()?, 1);
+        assert_eq!(cold.project_persisted_interruptions()?, 0);
+        assert!(cold.open_turn_awaits_continue());
+        assert_eq!(
+            cold.continue_open_turn(request("second")?, T0 + 11)?
+                .into_value()
+                .turn_id,
+            turn
+        );
+        assert!(cold.pending_subagent_return_dispatch()?.is_some());
+        cold.start_api(
+            ApiPurposeKind::Continue,
+            ApiRequestSnapshot::new("openai", "gpt-5"),
+            T0 + 12,
+        )?;
+        assert!(cold.pending_subagent_return_dispatch()?.is_none());
+        assert_eq!(
+            cold.events()
+                .iter()
+                .filter(|event| matches!(event.event, EventBody::SubagentReturn(_)))
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
 
 /// A stopped parent accepts new input after its late child return, including after cold reconstruction.
 /// 停止的父会话在迟到子回流后可接纳新输入，包括冷重建之后。

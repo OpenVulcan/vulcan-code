@@ -313,7 +313,12 @@ pub(crate) fn evaluate_existing_submission_queue(
         Some(handle) => handle
             .read(|document| {
                 (
-                    !document.metadata.input_state.queued_inputs.is_empty(),
+                    // Queued roots wait for this failed parent to finish. They cannot block its
+                    // explicit recovery, and Continue must leave the queue in its original order.
+                    // 后续根输入须等待失败的父回合结束，不能阻塞它的显式恢复；继续保留原有队列顺序。
+                    !document.metadata.input_state.queued_inputs.is_empty()
+                        && !(submission_mode.is_continuation()
+                            && document.stopped_parent_awaits_continue()),
                     document.active_turn().is_some_and(|turn| {
                         !turn.closed && document.has_unsettled_collaboration(Some(turn.turn_id))
                     }),

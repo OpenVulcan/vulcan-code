@@ -251,7 +251,7 @@ pub(super) async fn service_stop_subagent_task(
             running_webui_subagent_task_states_for_tree_from_live_cache(
                 &mut guard,
                 task_session_id,
-            )
+            )?
             .into_iter()
             .map(|(direct_parent_session_id, task_state)| {
                 (

@@ -370,11 +370,13 @@ async fn service_stop_conversation_run_owned(
     // 早期流留下的可靠终态结算让会话保持关闭；Stop 持有终态边界前，一次受控幂等重试
     // 让恢复后的存储完成该结算。
     ensure_session_terminal_settlement_settled(&state, target_session_id).await?;
-    let preflight_running_subagent_task_states = {
+    let preflight_running_subagent_task_states = if mode == StopConversationRunMode::MainOnly {
+        Vec::new()
+    } else {
         let mut guard = state
             .lock()
             .map_err(|error| format!("failed to lock service state: {error}"))?;
-        running_webui_subagent_task_states_for_tree_from_live_cache(&mut guard, target_session_id)
+        running_webui_subagent_task_states_for_tree_from_live_cache(&mut guard, target_session_id)?
     };
     if mode == StopConversationRunMode::AskIfRunningSubagents
         && !preflight_running_subagent_task_states.is_empty()
@@ -590,11 +592,16 @@ async fn service_stop_conversation_run_owned(
             Ok(())
         },
     )?;
+    let mut stop_errors = Vec::new();
     let running_subagent_task_states = if stop_running_subagents {
         let mut guard = state
             .lock()
             .map_err(|error| format!("failed to lock service state: {error}"))?;
         running_webui_subagent_task_states_for_tree_from_live_cache(&mut guard, target_session_id)
+            .unwrap_or_else(|error| {
+                stop_errors.push(error);
+                preflight_running_subagent_task_states
+            })
     } else {
         Vec::new()
     };
@@ -605,27 +612,34 @@ async fn service_stop_conversation_run_owned(
             running_subagent_task_states.len()
         ),
     );
-    let mut stop_errors = Vec::new();
+    let mut stopped_ids = std::collections::BTreeSet::new();
     for (_, task_state) in &running_subagent_task_states {
-        if let Err(error) = agent_runtime
+        if stopped_ids.contains(&task_state.task_id) {
+            continue;
+        }
+        match agent_runtime
             .task_runtime
             .stop_task_tree(task_state.task_id)
         {
-            stop_errors.push(format!("{}: {error}", task_state.task_id));
+            Ok(ids) => stopped_ids.extend(ids),
+            Err(error) => stop_errors.push(format!("{}: {error}", task_state.task_id)),
         }
     }
-    if stop_running_subagents {
-        stop_owned_child_auxiliary_tree(
+    if stop_running_subagents
+        && let Err(error) = stop_owned_child_auxiliary_tree(
             &app,
             &state,
             &agent_runtime.task_runtime,
             target_session_id,
         )
-        .await?;
+        .await
+    {
+        stop_errors.push(error);
     }
-    if !running_subagent_task_states.is_empty() {
+    if !stopped_ids.is_empty() {
         let running_subagent_task_ids = running_subagent_task_states
             .iter()
+            .filter(|(_, state)| stopped_ids.contains(&state.task_id))
             .map(|(direct_parent_session_id, state)| (*direct_parent_session_id, state.task_id))
             .collect::<Vec<_>>();
         let mut guard = state
@@ -669,7 +683,7 @@ async fn service_stop_conversation_run_owned(
             target_session_id,
             had_active_kernel_turn,
             had_active_stream_task,
-            !running_subagent_task_states.is_empty(),
+            !stopped_ids.is_empty(),
         )?;
         if did_stop_work {
             let owning_project_id =

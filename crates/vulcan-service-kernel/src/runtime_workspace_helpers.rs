@@ -506,6 +506,7 @@ pub(crate) fn running_webui_subagent_task_states_for_tree_from_cache(
     root_parent_session_id: SessionId,
 ) -> Vec<(SessionId, SubagentTaskPanelState)> {
     running_webui_subagent_task_states_for_tree_from_live_cache(guard, root_parent_session_id)
+        .expect("test task registry should be readable")
 }
 
 /// Returns running child task states from the authoritative runtime registry without workspace access.
@@ -513,17 +514,16 @@ pub(crate) fn running_webui_subagent_task_states_for_tree_from_cache(
 pub(crate) fn running_webui_subagent_task_states_for_tree_from_live_cache(
     guard: &mut ServiceBridgeState,
     root_parent_session_id: SessionId,
-) -> Vec<(SessionId, SubagentTaskPanelState)> {
+) -> Result<Vec<(SessionId, SubagentTaskPanelState)>, String> {
     let Some(task_runtime) = guard
         .agent_runtime
         .as_ref()
         .map(|runtime| &runtime.task_runtime)
     else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    task_runtime
-        .open_subagent_registry_entries_for_parent_tree(root_parent_session_id)
-        .unwrap_or_default()
+    Ok(task_runtime
+        .open_subagent_registry_entries_for_parent_tree(root_parent_session_id)?
         .into_iter()
         .filter(|entry| entry.status.is_running())
         .map(|entry| {
@@ -533,7 +533,7 @@ pub(crate) fn running_webui_subagent_task_states_for_tree_from_live_cache(
                 subagent_task_panel_state_from_registry_for_gate(entry),
             )
         })
-        .collect()
+        .collect())
 }
 
 /// Builds a lightweight WebUI panel state from a registry entry for run-gate calculations.

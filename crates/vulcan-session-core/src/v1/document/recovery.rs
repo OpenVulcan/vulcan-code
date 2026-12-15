@@ -8,6 +8,301 @@ use crate::v1::collaboration::{
 };
 
 impl SessionDocument {
+    /// A physical provider failure already has a durable diagnostic.
+    /// 供应商请求失败已有持久化诊断。
+    pub const PARENT_PROVIDER_FAILURE: &'static str = "parent_provider_execution_failed";
+
+    /// Settle the failed attempt without revoking a user parent's outstanding child ownership.
+    /// 结算失败的执行尝试，保留用户父回合对子任务的归属。
+    pub fn settle_business_execution_failure(
+        &mut self,
+        reason_code: &str,
+        redacted_detail: Option<&str>,
+        now_ms: i64,
+    ) -> Result<bool, DomainError> {
+        let Some(turn_id) = self.recoverable_parent_turn() else {
+            return self.fail_execution_boundary_and_close_turn(
+                reason_code,
+                redacted_detail,
+                now_ms,
+            );
+        };
+        let operation_id = if let Some(record) = self.terminal_settlement_record() {
+            if record.turn_id != turn_id
+                || record.scope != crate::v1::config::TerminalSettlementScope::BusinessTurn
+            {
+                return Err(DomainError::CollaborationStateViolation {
+                    field: "terminal_settlement.parent_turn",
+                });
+            }
+            self.parent_pause_id(turn_id, &record.settlement_id)?
+        } else {
+            if self.active_api.is_none() && self.parent_failure_paused(turn_id) {
+                return Ok(false);
+            }
+            self.parent_pause_id(turn_id, "direct")?
+        };
+        if self.has_parent_pause(&operation_id) {
+            return Ok(false);
+        }
+        self.apply_atomic_transition(|draft| {
+            let failed_api = if draft.active_api.is_some() {
+                Some(
+                    draft
+                        .fail_active_api_for_execution(reason_code, redacted_detail, now_ms)?
+                        .api_call_id,
+                )
+            } else {
+                None
+            };
+            draft.finish_in_turn_question_executions(turn_id, now_ms)?;
+            if failed_api.is_some() || reason_code != Self::PARENT_PROVIDER_FAILURE {
+                draft.append_display_note(
+                    Some(turn_id),
+                    DisplayNoticeKind::SystemError,
+                    NoticeSeverity::Error,
+                    reason_code,
+                    Some(redacted_detail.unwrap_or(reason_code).to_owned()),
+                    failed_api,
+                    None,
+                    None,
+                    now_ms,
+                )?;
+            }
+            draft.pause_main_execution(operation_id, now_ms)?;
+            Ok(true)
+        })
+    }
+
+    /// Returns the open parent turn owning child work in this generation.
+    /// 返回本代持有子任务的开放父回合。
+    /// Embedded failures must still report their terminal result to their own parent.
+    /// 嵌入执行失败仍须向它自己的父回合交付终态。
+    pub fn recoverable_parent_turn(&self) -> Option<TurnId> {
+        if !matches!(
+            self.collaboration_run_control(),
+            CollaborationRunControl::Running
+                | CollaborationRunControl::NaturallyIdle
+                | CollaborationRunControl::MainOnly
+        ) {
+            return None;
+        }
+        self.owned_parent_turn()
+    }
+
+    /// A stop after an unbound Continue cancels its claim, even if it replaced the failure marker.
+    /// 未绑定的继续被停止后释放其领取权，即使该停止已替换失败标记。
+    pub fn stopped_parent_awaits_continue(&self) -> bool {
+        matches!(
+            self.collaboration_run_control(),
+            CollaborationRunControl::MainOnly | CollaborationRunControl::MainAndSubagents
+        ) && self.owned_parent_turn().is_some()
+            && self.open_turn_awaits_continue()
+    }
+
+    fn owned_parent_turn(&self) -> Option<TurnId> {
+        let turn = self.active_turn().filter(|turn| !turn.closed)?;
+        if self.metadata.child_execution_profile.is_some()
+            || matches!(
+                turn.origin,
+                TurnOrigin::ContextMaintenance
+                    | TurnOrigin::QuestionExecution
+                    | TurnOrigin::ShellJobContinuation
+            )
+        {
+            return None;
+        }
+        self.collaboration_state()
+            .child_tasks
+            .values()
+            .any(|task| {
+                task.parent_turn_id == turn.turn_id
+                    && task.parent_segment_generation == self.segment_generation()
+            })
+            .then_some(turn.turn_id)
+    }
+
+    // A kernel generation can repeat after restart. Bind it to the latest business start
+    // or unbound resume, never to a changing child receipt or a wall-clock timestamp.
+    // 重启后内核代次可能重复。绑定最近的业务启动或未绑定继续，不依赖后到的子回执或时间戳。
+    pub(super) fn parent_pause_id(
+        &self,
+        turn_id: TurnId,
+        attempt: &str,
+    ) -> Result<CollaborationOperationId, DomainError> {
+        CollaborationOperationId::try_new(format!("{}{attempt}", self.parent_pause_prefix(turn_id)))
+    }
+
+    fn parent_pause_prefix(&self, turn_id: TurnId) -> String {
+        let boundary = self
+            .events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.turn_id == Some(turn_id)
+                    && match &event.event {
+                        EventBody::ApiStarted(api) => !matches!(
+                            api.purpose,
+                            ApiPurposeKind::Compaction | ApiPurposeKind::QuestionExecution
+                        ),
+                        EventBody::ExecutionControl(control) => {
+                            control.control_kind == ExecutionControlKind::TurnResumed
+                        }
+                        _ => false,
+                    }
+            })
+            .map_or(0, |event| event.seq.value());
+        format!(
+            "parent-failure:{}:{}:{boundary}:",
+            turn_id.value(),
+            self.segment_generation()
+        )
+    }
+
+    pub(super) fn has_parent_pause(&self, id: &CollaborationOperationId) -> bool {
+        self.collaboration_state()
+            .run_control_history
+            .iter()
+            .rev()
+            .any(|transition| {
+                transition.state == CollaborationRunControl::MainOnly
+                    && &transition.operation_id == id
+            })
+    }
+
+    /// Only an uninterrupted failure pause preserves in-flight task messages across settlement.
+    /// 只有尚未被用户停止覆盖的失败暂停才保留在途任务消息。
+    pub fn parent_failure_paused(&self, turn_id: TurnId) -> bool {
+        self.collaboration_state()
+            .run_control_history
+            .last()
+            .is_some_and(|transition| {
+                transition.state == CollaborationRunControl::MainOnly
+                    && transition
+                        .operation_id
+                        .as_str()
+                        .starts_with(&self.parent_pause_prefix(turn_id))
+            })
+    }
+
+    /// Returns the failed business owner across subsequent user stops, until an actual resume.
+    /// 后续用户停止不抹去失败回合归属，真正恢复后旧凭据失效。
+    pub fn paused_parent_turn(&self) -> Option<TurnId> {
+        let turn = self.active_turn().filter(|turn| !turn.closed)?;
+        let prefix = self.parent_pause_prefix(turn.turn_id);
+        self.collaboration_state()
+            .run_control_history
+            .iter()
+            .rev()
+            .take_while(|entry| {
+                matches!(
+                    entry.state,
+                    CollaborationRunControl::MainOnly | CollaborationRunControl::MainAndSubagents
+                )
+            })
+            .any(|entry| {
+                entry.state == CollaborationRunControl::MainOnly
+                    && entry.operation_id.as_str().starts_with(prefix.as_str())
+            })
+            .then_some(turn.turn_id)
+    }
+
+    // Unlike an explicit stop, a pause preserves in-flight messages and child reservations.
+    // 失败暂停保留在途消息与子任务预留，显式停止仍走原结算路径。
+    pub(super) fn pause_main_execution(
+        &mut self,
+        operation_id: CollaborationOperationId,
+        changed_at_ms: i64,
+    ) -> Result<(), DomainError> {
+        self.set_collaboration_run_control_one(SetRunControlInput {
+            operation_id,
+            state: CollaborationRunControl::MainOnly,
+            changed_at_ms,
+        })?;
+        Ok(())
+    }
+
+    /// Recover an unbound Continue or a failed parent whose final report did not reach disk.
+    /// 恢复未绑定的继续动作，或最终报告尚未落盘的失败父回合。
+    pub(super) fn recover_interrupted_execution(
+        &mut self,
+        now_ms: i64,
+    ) -> Result<bool, DomainError> {
+        let Some(turn) = self.active_turn().filter(|turn| !turn.closed) else {
+            return Ok(false);
+        };
+        if self.active_api.is_some()
+            || self.metadata.child_execution_profile.is_some()
+            || self.terminal_settlement_record().is_some()
+            || matches!(
+                turn.origin,
+                TurnOrigin::ContextMaintenance
+                    | TurnOrigin::QuestionExecution
+                    | TurnOrigin::ShellJobContinuation
+            )
+            || !matches!(
+                self.collaboration_run_control(),
+                CollaborationRunControl::Running | CollaborationRunControl::NaturallyIdle
+            )
+        {
+            return Ok(false);
+        }
+        let turn_id = turn.turn_id;
+        for event in self
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.turn_id == Some(turn_id))
+        {
+            match &event.event {
+                EventBody::ApiStats(stats)
+                    if !matches!(
+                        stats.purpose,
+                        ApiPurposeKind::Compaction | ApiPurposeKind::QuestionExecution
+                    ) =>
+                {
+                    if (stats.status == ApiCallStatus::Failed
+                        || stats.end_reason == Some(ApiEndReason::ProcessInterrupted))
+                        && self.recoverable_parent_turn().is_some()
+                    {
+                        self.pause_main_execution(
+                            self.parent_pause_id(turn_id, "interrupted")?,
+                            now_ms,
+                        )?;
+                        return Ok(true);
+                    }
+                    break;
+                }
+                EventBody::ApiStarted(started)
+                    if !matches!(
+                        started.purpose,
+                        ApiPurposeKind::Compaction | ApiPurposeKind::QuestionExecution
+                    ) =>
+                {
+                    break;
+                }
+                EventBody::ExecutionControl(control)
+                    if control.control_kind == ExecutionControlKind::TurnResumed =>
+                {
+                    let attempt = format!(
+                        "unbound:{}:{}",
+                        self.segment_generation(),
+                        event.seq.value()
+                    );
+                    let operation_id = if self.recoverable_parent_turn().is_some() {
+                        self.parent_pause_id(turn_id, &attempt)?
+                    } else {
+                        CollaborationOperationId::try_new(attempt)?
+                    };
+                    self.pause_main_execution(operation_id, now_ms)?;
+                    return Ok(true);
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    }
+
     /// Abandons the open turn after the host proves that no physical execution or preparation owns it.
     /// 宿主证明没有物理执行或准备拥有当前开放回合后，将其结算为中断。
     /// `now_ms` timestamps API cleanup and task results; returns the closure sequence atomically.
@@ -57,57 +352,68 @@ impl SessionDocument {
                 Err(DomainError::RootInputWhileTurnOpen { .. }) => {}
                 Err(error) => return Err(error),
             }
-            // Auxiliary executions and undelivered children retain their exact settlement owners.
-            // 辅助执行和未交付子任务保留各自精确结算所有者。
-            let turn = document.require_open_turn()?.clone();
-            if matches!(
-                turn.origin,
-                TurnOrigin::QuestionExecution | TurnOrigin::ContextMaintenance
-            ) || !document
-                .completion_obligations(turn.turn_id)
-                .open_child_task_ids
-                .is_empty()
-            {
-                return Err(DomainError::CollaborationStateViolation {
-                    field: "root_input.unsettled_execution_owner",
-                });
-            }
-            // Last durable observation excludes offline time from the stopped execution's duration.
-            // 最后可靠观察时间避免将离线时间计入已停止执行时长。
-            let observed_at_ms = document
-                .events
-                .iter()
-                .filter(|event| event.turn_id == Some(turn.turn_id))
-                .map(|event| event.updated_at_ms)
-                .max()
-                .unwrap_or(document.metadata.updated_at_ms);
-            // Resolve the start by stable sequence instead of assuming a mutable event position.
-            // 按稳定序号解析开始时间，不假设可变事件位置。
-            let started_at_ms = document
-                .events
-                .iter()
-                .find(|event| event.seq == turn.start_seq)
-                .ok_or(DomainError::ReferenceViolation {
-                    kind: "turn_start_event",
-                    value: turn.start_seq.value(),
-                })?
-                .created_at_ms;
-            if document.active_api().is_some() {
-                // New user input supersedes even an undispatched Continue; cold loading alone does not.
-                // 新用户输入也取代尚未派发的继续请求；单纯冷加载则不取代它。
-                document.interrupt_active_api_state(
-                    observed_at_ms,
-                    ApiEndReason::ProcessInterrupted,
-                    false,
-                )?;
-            }
-            document.close_turn(
-                TurnOutcome::Stopped,
-                observed_at_ms.saturating_sub(started_at_ms).max(0),
-                now_ms,
-            )?;
+            document.close_for_user_successor(now_ms)?;
             document.submit_root_input(submission, now_ms)
         })
+    }
+
+    // Only call inside an atomic root admission that already excludes other live owners.
+    // 仅在已排除其他活跃所有者的原子根输入准入中调用。
+    pub(super) fn close_for_user_successor(&mut self, now_ms: i64) -> Result<(), DomainError> {
+        // Auxiliary executions and undelivered children retain their exact settlement owners.
+        // 辅助执行和未交付子任务保留各自精确结算所有者。
+        let turn = self.require_open_turn()?.clone();
+        if matches!(
+            turn.origin,
+            TurnOrigin::QuestionExecution | TurnOrigin::ContextMaintenance
+        ) || !self
+            .completion_obligations(turn.turn_id)
+            .open_child_task_ids
+            .is_empty()
+        {
+            return Err(DomainError::CollaborationStateViolation {
+                field: "root_input.unsettled_execution_owner",
+            });
+        }
+        // Last durable observation excludes offline time from the stopped execution's duration.
+        // 最后可靠观察时间避免将离线时间计入已停止执行时长。
+        let observed_at_ms = self
+            .events
+            .iter()
+            .filter(|event| event.turn_id == Some(turn.turn_id))
+            .map(|event| event.updated_at_ms)
+            .max()
+            .unwrap_or(self.metadata.updated_at_ms);
+        // Resolve the start by stable sequence instead of assuming a mutable event position.
+        // 按稳定序号解析开始时间，不假设可变事件位置。
+        let started_at_ms = self
+            .events
+            .iter()
+            .find(|event| event.seq == turn.start_seq)
+            .ok_or(DomainError::ReferenceViolation {
+                kind: "turn_start_event",
+                value: turn.start_seq.value(),
+            })?
+            .created_at_ms;
+        if self.active_api().is_some() {
+            // New user input supersedes even an undispatched Continue; cold loading alone does not.
+            // 新用户输入也取代尚未派发的继续请求；单纯冷加载则不取代它。
+            self.interrupt_active_api_state(
+                observed_at_ms,
+                ApiEndReason::ProcessInterrupted,
+                false,
+            )?;
+        }
+        // An accepted report can only be projected under its original turn. Publish it
+        // before replacement, atomically with the new user input, without waking the old API.
+        // 已接纳报告只能在原回合投影，与新用户输入原子发布，不唤醒旧请求。
+        self.project_child_reports_before_replacement(turn.turn_id, now_ms)?;
+        self.close_turn(
+            TurnOutcome::Stopped,
+            observed_at_ms.saturating_sub(started_at_ms).max(0),
+            now_ms,
+        )?;
+        Ok(())
     }
 
     /// Atomically fails an active execution boundary, forbids Continue, and closes its Turn.
