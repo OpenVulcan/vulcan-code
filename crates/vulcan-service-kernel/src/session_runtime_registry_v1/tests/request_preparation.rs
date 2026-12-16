@@ -314,8 +314,73 @@ async fn physical_preparation_releases_writer_and_publisher_during_build() {
     );
 }
 
-/// Verifies a concurrent document or picker write invalidates prepared bytes without a phantom API start.
-/// 验证并发文档或选择器写入会使已准备字节失效，而不会产生虚假 API 起始。
+#[tokio::test]
+async fn draft_autosaves_preserve_prepared_request_and_latest_durable_draft() {
+    let (_directory, handle, request) = preparation_fixture();
+    let editor = Arc::clone(&handle);
+    let resource = ResourceId::try_new(42).expect("draft attachment");
+    let result = handle
+        .prepare_physical_api_durable(
+            ApiPurposeKind::MainGeneration,
+            request,
+            LockedBaselineProjection::empty(),
+            None,
+            20,
+            move |snapshot, preparation| async move {
+                for text in ["n", "ne", "nex", "next", "next input"] {
+                    editor.set_draft(text.into(), vec![], vec![], vec![], 3)?;
+                }
+                editor.set_draft("next input".into(), vec![resource], vec![], vec![], 4)?;
+                let refreshed = preparation.recapture()?.expect("draft-only recapture");
+                assert!(refreshed.document_revision > snapshot.document_revision);
+                assert_eq!(refreshed.through_seq, snapshot.through_seq);
+                let prepared = prepared_fixture(refreshed);
+                editor.set_draft("next input".into(), vec![], vec![], vec![], 5)?;
+                editor.clear_draft(6)?;
+                editor.set_draft("later".into(), vec![resource], vec![], vec![], 7)?;
+                Ok(Some(prepared))
+            },
+        )
+        .await
+        .expect("prepare")
+        .expect("draft edits must not require a retry");
+    assert!(result.changed);
+    assert_eq!(started_count(&handle), 1);
+    let loaded = load_session_v1_full(&handle.storage_locator().unwrap()).unwrap();
+    assert!(loaded.document.active_api().is_some());
+    let draft = &loaded.document.metadata.input_state.draft;
+    assert_eq!(draft.text, "later");
+    assert_eq!(draft.resource_ids, vec![resource]);
+}
+
+#[tokio::test]
+async fn draft_edits_preserve_current_budget_decision() {
+    let (_directory, handle, request) = preparation_fixture();
+    let editor = Arc::clone(&handle);
+    let result = handle
+        .prepare_physical_api_durable::<(), _>(
+            ApiPurposeKind::MainGeneration,
+            request,
+            LockedBaselineProjection::empty(),
+            None,
+            4,
+            move |_, _| async move {
+                editor.set_draft("typing".into(), vec![], vec![], vec![], 3)?;
+                Err(SessionRuntimeError::ProviderContextCompactionRequired(
+                    "budget".into(),
+                ))
+            },
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(SessionRuntimeError::ProviderContextCompactionRequired(_))
+    ));
+    assert_eq!(started_count(&handle), 0);
+}
+
+/// Verifies that a picker change or stop still invalidates preparation even when followed by autosave.
+/// 验证切换模型或停止后即使再次自动保存，仍然使原准备失效。
 #[tokio::test]
 async fn physical_preparation_rejects_frontier_changes_during_build() {
     for (change_model, requires_compaction) in
@@ -381,15 +446,16 @@ async fn physical_preparation_rejects_frontier_changes_during_build() {
                     .map(|_| ())
             } else {
                 editing_handle
-                    .set_draft(
-                        String::from("next input"),
-                        Vec::new(),
-                        Vec::new(),
-                        Vec::new(),
-                        3,
-                    )
+                    .set_collaboration_run_control_durable(SetRunControlInput {
+                        operation_id: CollaborationOperationId::try_new("stop-before-permit")?,
+                        state: CollaborationRunControl::Stopped,
+                        changed_at_ms: 3,
+                    })
                     .map(|_| ())
-            }
+            }?;
+            editing_handle
+                .set_draft("editing".into(), vec![], vec![], vec![], 3)
+                .map(|_| ())
         });
         tokio::time::timeout(Duration::from_secs(5), mutation)
             .await

@@ -2133,15 +2133,15 @@ impl SessionHandle {
             return Ok(None);
         }
         {
-            // Any intervening generation or revision change invalidates the prepared transport, even without a picker change.
-            // 任何期间发生的代际或修订变化都会使准备传输失效，即使选择器没有变化。
+            // Preserve the builder's exact proof across durable draft edits only.
+            // 只有已落盘的草稿编辑可保留构建者的原始证明。
             let document = self
                 .document
                 .lock()
                 .map_err(|_| SessionRuntimeError::DocumentLockPoisoned)?;
             if document.segment_generation() != snapshot.segment_generation
-                || document.memory_revision() != snapshot.document_revision
-                || document.durable_revision() != snapshot.document_revision
+                || !document.provider_revision_is_current(snapshot.document_revision)
+                || document.durable_revision() != document.memory_revision()
             {
                 return Ok(None);
             }

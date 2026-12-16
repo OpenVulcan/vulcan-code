@@ -113,7 +113,7 @@ impl SessionPhysicalPreparation {
                 frontier.invalidated = true;
                 return Ok(false);
             }
-            if document.memory_revision() != frontier.expected_revision {
+            if !document.provider_revision_is_current(frontier.expected_revision) {
                 frontier.invalidated = true;
             }
         }
@@ -170,16 +170,16 @@ impl SessionPhysicalPreparation {
         // 粘性标志绝不会仅因较晚自身写入推进修订而重新有效。
         let mut frontier = self.lock_frontier()?;
         {
-            // External dirty or durable revisions both invalidate the prepared transport.
-            // 外部脏修订及可靠修订均使准备传输失效。
+            // Recapture only durable state, even when only the composer changed.
+            // 即使只有输入区变化，重捕获也必须来自可靠落盘的状态。
             let document = self
                 .handle
                 .document
                 .lock()
                 .map_err(|_| SessionRuntimeError::DocumentLockPoisoned)?;
             if document.segment_generation() != self.segment_generation
-                || document.memory_revision() != frontier.expected_revision
-                || document.durable_revision() != frontier.expected_revision
+                || !document.provider_revision_is_current(frontier.expected_revision)
+                || document.durable_revision() != document.memory_revision()
             {
                 frontier.invalidated = true;
             }

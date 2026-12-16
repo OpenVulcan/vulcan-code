@@ -72,7 +72,9 @@ pub(super) fn validate_provider_projection_proof(
             field: "segment_generation",
         });
     }
-    if proof.document_revision != document.memory_revision {
+    // Keep the actual captured revision in the proof even if the composer has since autosaved.
+    // 即使输入区随后自动保存，证明仍保留实际捕获时的修订号。
+    if !document.provider_revision_is_current(proof.document_revision) {
         return Err(DomainError::InvalidProviderProjection {
             field: "document_revision",
         });

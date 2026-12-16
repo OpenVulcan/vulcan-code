@@ -165,14 +165,16 @@ async fn physical_preparation_external_revision_never_disappears_behind_own_comp
                                     },
                                 )?;
                             } else {
-                                changing_handle.set_draft(
-                                    "next input".into(),
-                                    vec![],
-                                    vec![],
-                                    vec![],
-                                    3,
-                                )?;
+                                changing_handle
+                                    .enqueue_input(test_client_input("queued", "next input"), 3)?;
                             }
+                            changing_handle.set_draft(
+                                "still editing".into(),
+                                vec![],
+                                vec![],
+                                vec![],
+                                3,
+                            )?;
                             Ok(())
                         };
                         if !change_after_recapture {
@@ -214,6 +216,55 @@ async fn physical_preparation_external_revision_never_disappears_behind_own_comp
             }
         );
     }
+}
+
+#[tokio::test]
+async fn draft_edits_during_upload_preserve_the_original_prompt_receipt() {
+    let (_directory, handle, request, original) = completion_fixture();
+    let editor = Arc::clone(&handle);
+    let origin = UserPromptMediaOrigin {
+        route: original.original_route.clone(),
+        resources: vec![original.clone()],
+    };
+    let expected = origin.clone();
+    handle
+        .prepare_physical_api_durable(
+            ApiPurposeKind::MainGeneration,
+            request,
+            LockedBaselineProjection::empty(),
+            None,
+            7,
+            move |snapshot, preparation| async move {
+                let prompt_seq = *snapshot
+                    .preparing_user_prompt_media_seqs
+                    .first()
+                    .expect("pending prompt");
+                editor.set_draft("next".into(), vec![], vec![], vec![], 3)?;
+                preparation.record_resource(
+                    UserPromptResourceBinding {
+                        prompt_seq,
+                        resource_position: 0,
+                        resource: original,
+                    },
+                    4,
+                )?;
+                editor.set_draft("next edit".into(), vec![], vec![], vec![], 5)?;
+                let mut prepared = prepared_fixture(preparation.recapture()?.expect("same prompt"));
+                prepared
+                    .user_prompt_media
+                    .push(UserPromptMediaBinding { prompt_seq, origin });
+                editor.clear_draft(6)?;
+                Ok(Some(prepared))
+            },
+        )
+        .await
+        .expect("prepare")
+        .expect("one permit after upload");
+    assert_eq!(started_count(&handle), 1);
+    assert_eq!(
+        durable_parameters(&handle).media_delivery,
+        UserPromptMediaDelivery::Frozen { origin: expected }
+    );
 }
 
 /// Retains the same gate after parent abort so terminal persistence cannot overtake an already-known completion.

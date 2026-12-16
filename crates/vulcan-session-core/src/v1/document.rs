@@ -292,6 +292,9 @@ pub struct SessionDocument {
     /// Revision advanced by every mutation.
     /// 每次 mutation 递增的修订号。
     memory_revision: u64,
+    /// Only consecutive unsent draft edits can leave a captured request valid. Never infer them across reloads.
+    /// 只有连续的未发送草稿编辑可保留已捕获的请求，重载后不推断先前的编辑类型。
+    last_non_draft_revision: u64,
     /// Private revision reserved by an unpublished composite mutation; never serialized or issued to a writer.
     /// 未发布复合修改预留的私有修订，绝不序列化或交给写入器。
     staged_commit_revision: Option<u64>,
@@ -363,6 +366,7 @@ impl SessionDocument {
             active_api: None,
             id_allocator: IdAllocator::new(),
             memory_revision: 0,
+            last_non_draft_revision: 0,
             staged_commit_revision: None,
             durable_revision: 0,
             dirty_since: BTreeMap::new(),
@@ -416,6 +420,12 @@ impl SessionDocument {
     /// 返回当前内存修订号。
     pub fn memory_revision(&self) -> u64 {
         self.memory_revision
+    }
+
+    /// Checks whether only unsent draft edits followed a captured Provider revision.
+    /// 检查捕获的 Provider 修订之后是否仅发生未发送的草稿编辑。
+    pub fn provider_revision_is_current(&self, captured: u64) -> bool {
+        (self.last_non_draft_revision..=self.memory_revision).contains(&captured)
     }
 
     /// Renames the session in the authoritative metadata document.
@@ -611,6 +621,7 @@ impl SessionDocument {
             active_api: None,
             id_allocator: IdAllocator::new(),
             memory_revision: persisted_revision,
+            last_non_draft_revision: persisted_revision,
             staged_commit_revision: None,
             durable_revision: persisted_revision,
             dirty_since: BTreeMap::new(),
@@ -1118,6 +1129,22 @@ impl SessionDocument {
     /// and records the exact event seq values changed by that revision.
     /// 递增一次真实内存修订、单调更新会话 metadata，并记录该修订真实变化的事件 seq。
     fn bump_revision(&mut self, files: &[DirtyFile], now_ms: i64, changed_event_seqs: &[Seq]) {
+        self.record_revision(files, now_ms, changed_event_seqs, false);
+    }
+
+    // Only direct composer edits qualify. Queue moves, submissions and composite mutations still invalidate requests.
+    // 仅直接编辑输入区可豁免。队列移动、提交与复合修改仍使请求失效。
+    fn bump_draft_revision(&mut self, now_ms: i64) {
+        self.record_revision(&[DirtyFile::Metadata], now_ms, &[], true);
+    }
+
+    fn record_revision(
+        &mut self,
+        files: &[DirtyFile],
+        now_ms: i64,
+        changed_event_seqs: &[Seq],
+        draft_only: bool,
+    ) {
         let id_frontier = self.id_frontier();
         let frontier_changed = self.metadata.id_frontier != id_frontier;
         if frontier_changed {
@@ -1129,6 +1156,9 @@ impl SessionDocument {
             None => self.memory_revision + 1,
         };
         let revision = self.memory_revision;
+        if !draft_only || frontier_changed || self.staged_commit_revision.is_some() {
+            self.last_non_draft_revision = revision;
+        }
         self.metadata.document_revision = revision;
         let changed: Vec<Seq> = changed_event_seqs
             .iter()

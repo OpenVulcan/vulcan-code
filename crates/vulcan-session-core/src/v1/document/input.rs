@@ -1363,7 +1363,7 @@ impl SessionDocument {
             restored_from_queue: None,
         };
         self.metadata.input_state.draft = draft.clone();
-        self.bump_revision(&[DirtyFile::Metadata], now_ms, &[]);
+        self.bump_draft_revision(now_ms);
         Ok(IdempotentMutation::Committed(DraftMutationReceipt {
             draft,
         }))
@@ -1393,7 +1393,7 @@ impl SessionDocument {
             }));
         }
         self.metadata.input_state.draft = draft.clone();
-        self.bump_revision(&[DirtyFile::Metadata], now_ms, &[]);
+        self.bump_draft_revision(now_ms);
         Ok(IdempotentMutation::Committed(DraftMutationReceipt {
             draft,
         }))
