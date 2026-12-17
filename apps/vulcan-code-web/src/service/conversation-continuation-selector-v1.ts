@@ -90,7 +90,7 @@ export function selectConversationContinueCandidateV1(
   if (
     !latestApiIsTerminal
     || terminalStats === null
-    || terminalStats.event.continuation_eligibility !== "allowed"
+    || (terminalStats.event.continuation_eligibility !== "allowed" && !savedToolClockFailure(snapshot, terminalStats))
     || !isTerminalApiStatsStatus(terminalStats.event.status)
   ) {
     return null;
@@ -141,6 +141,51 @@ export function selectConversationContinueCandidateV1(
     api_stats_seq: terminalStats.seq,
     api_stats_event_revision: terminalStats.event_revision,
   };
+}
+
+/** Core rechecks the exact durable tool batch before admitting recovery.
+ * Core 准入恢复前会重新校验该批工具的可靠结果。 */
+function savedToolClockFailure(snapshot: ConversationEventWindowControllerSnapshot, stats: ApiStatsSummary): boolean {
+  const { error, status, purpose, api_call_id } = stats.event;
+  if (status !== "failed" || !isBusinessApiPurpose(purpose)
+    || !error?.message.includes("Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: invalid physical API terminal fact field timing.")
+    || !["stream_finished_without_v1_api_terminal", "stream_failed_after_v1_api_terminal", "tool_result_persistence_failed"].includes(error.error_code ?? "")) return false;
+  let found = false;
+  for (const { event, turn_id } of snapshot.events) {
+    if (turn_id !== stats.turn_id || event.kind !== "tool_call" || event.api_call_id !== api_call_id) continue;
+    if (event.output === undefined || event.finished_at_ms === undefined
+      || !["completed", "failed", "cancelled", "stopped"].includes(event.status)) return false;
+    found = true;
+  }
+  return found;
+}
+
+/** A closed legacy turn requires a fresh follow-up, never an in-turn supplement.
+ * 旧版已关闭回合只可显式创建后继，不接收回合内补充输入。 */
+export function selectClosedToolClockRecovery(snapshot: ConversationEventWindowControllerSnapshot) {
+  if (snapshot.open_turn_id !== null || !snapshot.owner) return null;
+  const { session_id, window_generation } = snapshot.owner;
+  let turn: number | null = null;
+  let failed = false;
+  for (let i = snapshot.events.length - 1; i >= 0; i--) {
+    const item = snapshot.events[i];
+    if (item.turn_id === null) continue;
+    turn ??= item.turn_id;
+    if (turn !== item.turn_id) return null;
+    const event = item.event;
+    if (event.kind === "turn_boundary") {
+      failed = event.reason === "failed" && event.purpose === "business";
+    }
+    if (event.kind === "api_stats") {
+      if (!failed || !savedToolClockFailure(snapshot, { ...item, event })) return null;
+      return {
+        session_id,
+        ui_identity: JSON.stringify([session_id, window_generation, turn, item.seq, "tool-clock"]),
+        closedClockRecovery: true,
+      };
+    }
+  }
+  return null;
 }
 
 /** Selects a durable queued root that can be dispatched without resending its input.

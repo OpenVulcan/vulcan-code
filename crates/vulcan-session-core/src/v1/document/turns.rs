@@ -20,9 +20,9 @@ use crate::v1::errors::DomainError;
 use crate::v1::event::{
     ApiCallStatus, ApiPurposeKind, ApiStatsEvent, AssistantSemanticStatus, ContinuationEligibility,
     ConversationEvent, EventBody, EventVisibility, ExecutionControlEvent, ExecutionControlKind,
-    SystemContextEvent, SystemContextOperation, SystemContextScope, SystemRoleHint,
-    TurnBoundaryEvent, TurnBoundaryPurpose, TurnOutcome, TurnStatsEvent, UserInputEvent,
-    UserInputSource,
+    SystemContextEvent, SystemContextOperation, SystemContextScope, SystemRoleHint, ToolCallStatus,
+    TurnBoundaryEvent, TurnBoundaryPurpose, TurnClosureReason, TurnOutcome, TurnStatsEvent,
+    UserInputEvent, UserInputSource,
 };
 use crate::v1::goal::{GoalStopReason, decide_goal_continuation};
 use crate::v1::ids::{ClientActionId, IdAllocator, PendingInputId, ResourceId, Seq, TurnId};
@@ -599,6 +599,85 @@ impl SessionDocument {
                 .is_some_and(|turn| self.validate_continuation_eligibility(turn.turn_id).is_ok())
     }
 
+    /// Only the latest failed business turn may supply a recovery root.
+    /// 仅最近一个失败的业务回合可以提供恢复起点。
+    pub fn closed_tool_clock_failure(&self) -> Option<TurnId> {
+        if self.active_api.is_some() || self.active_turn.as_ref().is_some_and(|turn| !turn.closed) {
+            return None;
+        }
+        let turn_id = self.events.iter().rev().find_map(|event| event.turn_id)?;
+        let mut events = self
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.turn_id == Some(turn_id));
+        if !matches!(events.find_map(|event| match &event.event {
+            EventBody::TurnBoundary(boundary) => Some(boundary),
+            _ => None,
+        }), Some(boundary) if boundary.purpose == TurnBoundaryPurpose::Business && boundary.reason == TurnClosureReason::Failed)
+        {
+            return None;
+        }
+        let stats = events.find_map(|event| match &event.event {
+            EventBody::ApiStats(stats) => Some(stats),
+            _ => None,
+        })?;
+        self.has_saved_clock_failure(turn_id, stats)
+            .then_some(turn_id)
+    }
+
+    /// Historical hosts persisted a generic failure code. Require both the specific diagnostic
+    /// and every durable tool output from that exact API before allowing manual recovery.
+    /// 旧版只保存通用错误码。手动恢复必须同时匹配特定诊断及该次 API 的全部可靠工具输出。
+    fn has_saved_clock_failure(&self, turn_id: TurnId, stats: &ApiStatsEvent) -> bool {
+        if stats.status != ApiCallStatus::Failed
+            || !matches!(stats.purpose, ApiPurposeKind::MainGeneration | ApiPurposeKind::Continue | ApiPurposeKind::RetryGeneration | ApiPurposeKind::Subagent)
+            || !stats.error.as_ref().is_some_and(|error| {
+                matches!(error.error_code.as_deref(), Some("stream_finished_without_v1_api_terminal" | "stream_failed_after_v1_api_terminal" | "tool_result_persistence_failed"))
+                    && error.message.contains("Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: invalid physical API terminal fact field timing.")
+            })
+        {
+            return false;
+        }
+        let mut found = false;
+        for event in self
+            .events
+            .iter()
+            .rev()
+            .filter(|event| event.turn_id == Some(turn_id))
+        {
+            match &event.event {
+                EventBody::ToolCall(tool) if tool.api_call_id == stats.api_call_id => {
+                    if !matches!(
+                        tool.status,
+                        ToolCallStatus::Completed
+                            | ToolCallStatus::Failed
+                            | ToolCallStatus::Cancelled
+                            | ToolCallStatus::Stopped
+                    ) || tool.output.is_none()
+                        || tool.finished_at_ms.is_none()
+                    {
+                        return false;
+                    }
+                    found = true;
+                }
+                EventBody::ApiStarted(start) if start.api_call_id == stats.api_call_id => {
+                    return found;
+                }
+                EventBody::ApiStarted(start)
+                    if !matches!(
+                        start.purpose,
+                        ApiPurposeKind::QuestionExecution | ApiPurposeKind::Compaction
+                    ) =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Validates that the latest business API terminal permits an explicit Continue.
     /// 校验最近一次业务 API 终态允许显式继续。
     fn validate_continuation_eligibility(&self, turn_id: TurnId) -> Result<(), DomainError> {
@@ -679,7 +758,9 @@ impl SessionDocument {
         }
         // A parent pause owns result delivery only. It cannot override transport replay safety.
         // 父回合暂停仅保留结果交付权，不能覆盖传输层的重放安全判定。
-        if terminal.continuation_eligibility == ContinuationEligibility::Allowed {
+        if terminal.continuation_eligibility == ContinuationEligibility::Allowed
+            || self.has_saved_clock_failure(turn_id, terminal)
+        {
             Ok(())
         } else {
             Err(DomainError::ContinuationNotEligible {

@@ -3,6 +3,116 @@
 
 use super::*;
 
+/// Replay the legacy failure after the last tool write and cold-load the resulting journal.
+/// 重现旧版最后一次工具写入后的失败，并冷加载生成的账本。
+#[test]
+fn saved_tool_clock_failure_recovers_without_executing_tools_again() -> Result<(), DomainError> {
+    use crate::v1::projection::{ProjectedItem, project_document};
+    let mut doc = new_document();
+    let turn = doc.submit_root_input_fixture("run", Vec::new(), T0)?;
+    let api = doc.start_api(
+        ApiPurposeKind::MainGeneration,
+        ApiRequestSnapshot::new("opencode-go", "deepseek-v4.1-flash"),
+        T0 + 1,
+    )?;
+    let tool = doc.start_tool(
+        api,
+        "shell_command",
+        ToolPayload::try_new(serde_json::json!({"command":"echo ok"}))?,
+        Some("call-1".into()),
+        T0 + 5,
+    )?;
+    let output = ToolPayload::try_new(serde_json::json!({"stdout":"ok"}))?;
+    let completion = tool_completion(Some(output.clone()), ToolCallStatus::Completed, T0 + 2);
+    let receipt = doc.finish_tool(api, tool, completion.clone())?.into_value();
+    assert_eq!(receipt.finished_at_ms, T0 + 5);
+    assert_eq!(
+        doc.finish_tool(api, tool, completion)?,
+        IdempotentMutation::Idempotent(receipt)
+    );
+    let request = ApiRequestSnapshot::new("opencode-go", "deepseek-v4.1-flash");
+    let rejected = doc
+        .complete_api_group(
+            api,
+            ApiCompletion {
+                request,
+                usage: usage(10, 20),
+                status: ApiCallStatus::Completed,
+                end_reason: Some(ApiEndReason::CompletedSuccessfully),
+                error: None,
+                continuation_eligibility: ContinuationEligibility::Forbidden,
+                timing: ApiTimings {
+                    first_token_at_ms: Some(T0 + 4),
+                    ..Default::default()
+                },
+                provider_source: None,
+                completed_at_ms: T0 + 3,
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        rejected,
+        DomainError::InvalidApiTerminalFacts {
+            field: "timing.completed_at_ms"
+        }
+    ));
+    let detail = format!(
+        "Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: {rejected}"
+    );
+    let code = "stream_finished_without_v1_api_terminal";
+    let mut unrelated = doc.clone();
+    unrelated.settle_business_execution_failure(code, Some("unrelated failure"), T0 + 6)?;
+    assert_eq!(unrelated.closed_tool_clock_failure(), None);
+    doc.settle_business_execution_failure(code, Some(&detail), T0 + 6)?;
+    let restored: Vec<ConversationEvent> =
+        serde_json::from_slice(&serde_json::to_vec(doc.events()).unwrap()).unwrap();
+    let mut doc = SessionDocument::from_parts(
+        doc.metadata.clone(),
+        doc.runtime_lock.clone(),
+        doc.compactions.clone(),
+        doc.segment_catalog().to_vec(),
+        restored,
+    )?;
+    assert_eq!(doc.closed_tool_clock_failure(), Some(turn));
+    let root = ClientInputSubmission::new(
+        ClientActionId::try_new("clock-followup")?,
+        "Continue",
+        vec![],
+    );
+    let next = doc
+        .submit_root_input_after_execution_ended(root.clone(), T0 + 7)?
+        .into_value();
+    assert_ne!(turn, next);
+    assert_eq!(doc.closed_tool_clock_failure(), None);
+    assert_eq!(
+        doc.submit_root_input_after_execution_ended(root, T0 + 8)?,
+        IdempotentMutation::Idempotent(next)
+    );
+    let history = project_document(&doc, None, &[])?;
+    let mut calls = Vec::new();
+    let mut results = Vec::new();
+    for item in history {
+        match item {
+            ProjectedItem::ToolResult {
+                tool_call_id,
+                output,
+                ..
+            } => results.push((tool_call_id, output)),
+            ProjectedItem::AssistantText { tool_calls, .. } => {
+                calls.extend(tool_calls.into_iter().map(|call| call.tool_call_id))
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(calls, [tool]);
+    assert_eq!(results, [(tool, output)]);
+    let next_request = ApiRequestSnapshot::new("opencode-go", "deepseek-v4.1-flash");
+    let next_api = doc.start_api(ApiPurposeKind::MainGeneration, next_request.clone(), T0 + 9)?;
+    complete_ok_for_request(&mut doc, next_api, next_request, None, T0 + 10)?;
+    doc.rebuild_derived_state()?;
+    Ok(())
+}
+
 /// Explicit API interruption closes only the physical API, interrupts every
 /// non-terminal tool, and lets Continue inherit the same logical turn.
 /// 显式 API 中断只闭合物理 API、中断每个非终态工具，并让 Continue 继承同一

@@ -15,6 +15,7 @@ use crate::context_budget::ContextBudgetSnapshot;
 use crate::model::SessionId;
 use serde::Serialize;
 use serde_json::{Value, to_value};
+use std::time::Instant;
 use time::{OffsetDateTime, UtcOffset};
 use uuid::Uuid;
 use vulcan_ai_contract::{AiExecutionError, AiTransportKind, DispatchOutcome, RetryAfterHint};
@@ -574,6 +575,9 @@ pub struct ProviderRequestCompletedUsage {
 /// 服务边界跟踪器，在消费流被丢弃时关闭尚未完成的请求。
 #[derive(Debug, Default)]
 pub struct ProviderRequestTelemetryCancellationTracker {
+    /// Monotonic anchor of the last observed checkpoint at the consumer edge.
+    /// 消费端最后一个已观测时间点的单调时钟锚点。
+    checkpoint: Option<(i64, Instant)>,
     /// Started payload for the sole active physical request observed by this stream consumer.
     /// 当前流消费方观测到的唯一活动真实请求开始载荷。
     active_started_payload: Option<Value>,
@@ -604,6 +608,9 @@ impl ProviderRequestTelemetryCancellationTracker {
     pub fn observe(&mut self, event: &ProviderRequestTelemetryEvent) {
         match event.kind {
             ProviderRequestTelemetryEventKind::Started => {
+                self.checkpoint = event.payload["started_at_ms"]
+                    .as_i64()
+                    .map(|ms| (ms, Instant::now()));
                 self.active_started_payload = Some(event.payload.clone());
                 self.active_session_id = Some(event.session_id);
                 self.active_v1_request_facts = match event.v1_lifecycle.as_ref() {
@@ -639,6 +646,7 @@ impl ProviderRequestTelemetryCancellationTracker {
                         String::from("dispatch_outcome"),
                         Value::String(String::from("dispatched")),
                     );
+                    self.observe_checkpoint(event.payload["dispatched_at_ms"].as_i64());
                 }
             }
             ProviderRequestTelemetryEventKind::FirstToken => {
@@ -671,6 +679,7 @@ impl ProviderRequestTelemetryCancellationTracker {
                     // semanticOutputObserved 记录可影响重放的输出已经越过服务边界。
                     active_object
                         .insert(String::from("semantic_output_observed"), Value::Bool(true));
+                    self.observe_checkpoint(event.payload["first_token_at_ms"].as_i64());
                 }
             }
             ProviderRequestTelemetryEventKind::Completed => {
@@ -681,12 +690,21 @@ impl ProviderRequestTelemetryCancellationTracker {
                     == event.payload.get("request_id")
                 {
                     self.active_started_payload = None;
+                    self.checkpoint = None;
                     self.active_session_id = None;
                     self.active_v1_request_facts = None;
                     self.active_v1_excluded = false;
                 }
             }
             ProviderRequestTelemetryEventKind::Retrying => {}
+        }
+    }
+
+    fn observe_checkpoint(&mut self, timestamp: Option<i64>) {
+        if let Some(ms) = timestamp
+            && self.checkpoint.is_none_or(|(previous, _)| ms > previous)
+        {
+            self.checkpoint = Some((ms, Instant::now()));
         }
     }
 
@@ -731,7 +749,8 @@ impl ProviderRequestTelemetryCancellationTracker {
         let v1_excluded = std::mem::take(&mut self.active_v1_excluded);
         // completedAt is captured once for every derived duration field.
         // completedAt 为全部派生时长字段捕获一次。
-        let completed_at_ms = current_unix_millis();
+        let (ms, instant) = self.checkpoint.take()?;
+        let completed_at_ms = request_timestamp(ms, instant);
         // startedAt is required by the versioned started-event schema.
         // startedAt 是版本化开始事件 Schema 的必填字段。
         let started_at_ms = payload.get("started_at_ms")?.as_i64()?;
@@ -939,6 +958,7 @@ impl ProviderRequestTelemetryTracker {
             context.protocol_profile_id.as_str(),
             context.route_revision.as_str(),
         )?;
+        let started_instant = Instant::now();
         let started_at = telemetry_clock_snapshot();
         let request_id = Uuid::new_v4().to_string();
         let v1_request_facts = context.v1_request_template.request_facts(
@@ -955,6 +975,7 @@ impl ProviderRequestTelemetryTracker {
             attempt_index: self.next_attempt_index,
             retry_count: self.retry_count,
             started_at_ms: started_at.timestamp_ms,
+            started_instant,
             first_event_at_ms: None,
             first_token_at_ms: None,
             transport: None,
@@ -1044,7 +1065,7 @@ impl ProviderRequestTelemetryTracker {
         if let Some(active_request) = self.active_request.as_mut()
             && active_request.first_event_at_ms.is_none()
         {
-            active_request.first_event_at_ms = Some(current_unix_millis());
+            active_request.first_event_at_ms = Some(active_request.timestamp());
         }
     }
 
@@ -1061,6 +1082,14 @@ impl ProviderRequestTelemetryTracker {
     ) -> Option<ProviderRequestTelemetryEvent> {
         let context = self.context.as_ref()?;
         let active_request = self.active_request.as_mut()?;
+        // Transport timestamps use the wall clock and can arrive after a semantic event.
+        // Keep them inside the observed request interval, without moving a published token.
+        // 传输层使用系统时钟，且可能晚于语义事件上报。仅在已观测区间内取值，不移动已发布的首 Token。
+        let latest = active_request
+            .first_event_at_ms
+            .unwrap_or_else(|| active_request.timestamp());
+        let dispatched_at_ms = dispatched_at_ms.clamp(active_request.started_at_ms, latest);
+        let headers_at_ms = headers_at_ms.map(|ms| ms.clamp(dispatched_at_ms, latest));
         active_request.transport = Some(transport);
         active_request.dispatched_at_ms = Some(dispatched_at_ms);
         active_request.headers_at_ms = headers_at_ms;
@@ -1086,16 +1115,16 @@ impl ProviderRequestTelemetryTracker {
     pub(crate) fn observe_first_token(&mut self) -> Option<ProviderRequestTelemetryEvent> {
         let context = self.context.as_ref()?;
         let active_request = self.active_request.as_mut()?;
-        if active_request.first_event_at_ms.is_none() {
-            active_request.first_event_at_ms = Some(current_unix_millis());
-        }
         active_request.semantic_output_observed = true;
         if active_request.first_token_at_ms.is_some() {
             return None;
         }
         // firstTokenAt is captured once and reused by the payload.
         // firstTokenAt 仅捕获一次并由载荷复用。
-        let first_token_at_ms = current_unix_millis();
+        let first_token_at_ms = active_request.timestamp();
+        active_request
+            .first_event_at_ms
+            .get_or_insert(first_token_at_ms);
         active_request.first_token_at_ms = Some(first_token_at_ms);
         Some(build_first_token_event(
             context,
@@ -1216,6 +1245,23 @@ impl ProviderRequestTelemetryTracker {
     }
 }
 
+/// Project monotonic elapsed time onto the epoch captured once for this request.
+/// 把单调时钟的经过时间投影到本次请求唯一采集的纪元时间上。
+fn request_timestamp(epoch_ms: i64, instant: Instant) -> i64 {
+    epoch_ms.saturating_add(i64::try_from(instant.elapsed().as_millis()).unwrap_or(i64::MAX))
+}
+
+impl ActiveProviderRequestTelemetry {
+    fn timestamp(&self) -> i64 {
+        let previous = self
+            .first_token_at_ms
+            .or(self.first_event_at_ms)
+            .or(self.dispatched_at_ms)
+            .unwrap_or(self.started_at_ms);
+        request_timestamp(self.started_at_ms, self.started_instant).max(previous)
+    }
+}
+
 /// Mutable state for one active physical request.
 /// 单次活动真实请求的可变状态。
 #[derive(Debug)]
@@ -1238,6 +1284,9 @@ struct ActiveProviderRequestTelemetry {
     /// Request start timestamp.
     /// 请求开始时间戳。
     started_at_ms: i64,
+    /// Monotonic start of this physical attempt, including permit preparation.
+    /// 本次物理尝试的单调时钟起点，包括许可准备阶段。
+    started_instant: Instant,
     /// Optional first Provider event timestamp.
     /// 可选首个 Provider 事件时间戳。
     first_event_at_ms: Option<i64>,
@@ -1607,7 +1656,7 @@ fn build_completed_event(
 ) -> ProviderRequestTelemetryEvent {
     // completedAt is captured once for all terminal durations.
     // completedAt 为全部终态时长捕获同一时间戳。
-    let completed_at_ms = current_unix_millis();
+    let completed_at_ms = request.timestamp();
     // normalizedUsage uses provider facts when available and preserves absent numeric facts as unknown.
     // normalizedUsage 在可用时使用 Provider 事实，并将缺失数字事实保留为未知。
     let normalized_usage = usage.cloned().unwrap_or_default();
@@ -2255,6 +2304,91 @@ mod tests {
             .expect("durable permit should promote the prepared identity")
     }
 
+    #[test]
+    fn request_clock_contains_wall_clock_jumps_and_late_transport_on_every_attempt() {
+        use vulcan_session_core::v1::event::ApiPurposeKind;
+        for purpose in [
+            ApiPurposeKind::MainGeneration,
+            ApiPurposeKind::Subagent,
+            ApiPurposeKind::Compaction,
+            ApiPurposeKind::QuestionExecution,
+        ] {
+            let mut tracker = test_tracker();
+            tracker
+                .context
+                .as_mut()
+                .unwrap()
+                .v1_request_template
+                .base_purpose = Some(purpose);
+            for (dispatch, headers, late) in
+                [(i64::MIN, i64::MAX, false), (i64::MAX, i64::MIN, true)]
+            {
+                let mut cancellation = ProviderRequestTelemetryCancellationTracker::default();
+                let started = start_confirmed_request(&mut tracker, &test_request_snapshot());
+                cancellation.observe(&started);
+                let start = started.payload["started_at_ms"].as_i64().unwrap();
+                // A future checkpoint reproduces a wall-clock rollback without changing the OS clock.
+                // 将检查点置于未来模拟系统时钟回拨，不修改操作系统时间。
+                let request = tracker.active_request.as_mut().unwrap();
+                request.started_instant -= std::time::Duration::from_secs(60);
+                if late {
+                    cancellation.observe(&tracker.observe_first_token().unwrap());
+                }
+                let observed = tracker
+                    .observe_transport(
+                        AiTransportKind::Http,
+                        dispatch,
+                        Some(headers),
+                        Some(200),
+                        None,
+                        Default::default(),
+                    )
+                    .unwrap();
+                cancellation.observe(&observed);
+                if !late {
+                    cancellation.observe(&tracker.observe_first_token().unwrap());
+                }
+                let cancelled = cancellation.take_cancelled_event().unwrap();
+                assert!(cancelled.payload["completed_at_ms"].as_i64().unwrap() >= start + 60_000);
+                let completed = if late {
+                    tracker
+                        .complete_failure(false, 0, 0, 0, "network", None, None)
+                        .remove(0)
+                } else {
+                    tracker
+                        .complete_success(
+                            None,
+                            crate::agent_runtime::provider_v1_bridge::test_provider_v1_source_input(
+                            ),
+                            1,
+                        )
+                        .unwrap()
+                };
+                let Some(ProviderV1LifecycleFacts::ApiTerminal(terminal)) = completed.v1_lifecycle
+                else {
+                    panic!("missing physical terminal")
+                };
+                let t = terminal.timing;
+                let checkpoints = [
+                    start,
+                    t.dispatched_at_ms.unwrap(),
+                    completed.payload["headers_at_ms"].as_i64().unwrap(),
+                    t.first_event_at_ms.unwrap(),
+                    t.first_token_at_ms.unwrap(),
+                    terminal.completed_at_ms,
+                ];
+                assert!(checkpoints.is_sorted(), "{checkpoints:?}");
+                assert_eq!(t.completed_at_ms, Some(terminal.completed_at_ms));
+                assert_eq!(
+                    completed.payload["completed_at_ms"],
+                    terminal.completed_at_ms
+                );
+                assert!(terminal.completed_at_ms >= start + 60_000);
+                assert_ne!(terminal.completed_at_ms, i64::MAX);
+            }
+        }
+    }
+
     /// Verifies one started request emits at most one first-token and one terminal event.
     /// 验证一个已开始请求最多发出一个首 Token 事件与一个终态事件。
     #[test]
@@ -2317,7 +2451,10 @@ mod tests {
             dispatched.kind,
             ProviderRequestTelemetryEventKind::Dispatched
         );
-        assert_eq!(dispatched.payload["dispatched_at_ms"], 100);
+        assert_eq!(
+            dispatched.payload["dispatched_at_ms"],
+            started.payload["started_at_ms"]
+        );
         assert_eq!(dispatched.payload["transport"], "http");
         assert_eq!(
             dispatched.payload["provider_request_id"],

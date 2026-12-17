@@ -102,6 +102,9 @@ pub(super) enum ConversationSubmissionMode {
     /// Normal composer submission authored by the user.
     /// 用户通过输入区发起的普通提交。
     UserPrompt,
+    /// Explicit successor of a legacy closed turn with saved tool results.
+    /// 显式接续已保存工具结果的旧版关闭回合。
+    ToolClockRecovery(vulcan_session_core::v1::ids::TurnId),
     /// V1 continuation admitted by one durable ClientActionId in the current open Turn.
     /// 由当前开放回合中的可靠 ClientActionId 准入的 V1 Continue。
     Continuation,
@@ -112,7 +115,9 @@ impl ConversationSubmissionMode {
     /// 返回共享回合状态中记录的提示词来源。
     fn prompt_source(&self) -> PendingSessionPromptSource {
         match self {
-            Self::UserPrompt => PendingSessionPromptSource::UserFollowup,
+            Self::UserPrompt | Self::ToolClockRecovery(_) => {
+                PendingSessionPromptSource::UserFollowup
+            }
             Self::Continuation => PendingSessionPromptSource::ExecutionRetry,
         }
     }
@@ -120,7 +125,7 @@ impl ConversationSubmissionMode {
     /// Returns whether this mode should append user-authored conversation records.
     /// 返回本模式是否应追加用户编写的会话记录。
     fn appends_user_records(&self) -> bool {
-        matches!(self, Self::UserPrompt)
+        matches!(self, Self::UserPrompt | Self::ToolClockRecovery(_))
     }
 
     /// Returns whether this submission resumes one retained interrupted execution.
@@ -2251,6 +2256,39 @@ async fn service_continue_conversation_with_submission(
     let handle =
         crate::session_goal_lifecycle::session_v1_handle_from_state(&state, session_id).await?;
     let dispatch_guard = handle.acquire_continuation_dispatch().await;
+    // A closed business turn cannot be reopened or reuse its Hook. Admit one explicit
+    // follow-up under the same dispatch lock, without replaying the failed request.
+    // 已关闭的业务回合不能重开或复用原 Hook。持有同一分派锁准入显式后继，不重放失败请求。
+    if user_submission.is_none()
+        && let Some(turn) = handle
+            .read_resident_durable(|document| document.closed_tool_clock_failure())
+            .map_err(|error| error.to_string())?
+    {
+        return service_start_conversation_execution(
+            app,
+            state,
+            client_continuation_id,
+            None,
+            Some(conversation_id),
+            None,
+            Some(String::from(
+                "Continue from the saved tool results. Do not repeat the completed tool calls.",
+            )),
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            ExistingSessionHydrationPolicy::HydrateIfEmpty,
+            ConversationSubmissionMode::ToolClockRecovery(turn),
+            None,
+            SubmissionActivation::Foreground,
+        )
+        .await;
+    }
     match handle.reconcile_continuation_dispatch_for_action(&continuation_action_id) {
         Ok(Some(_)) => {
             return continuation_replay_ack_from_state(&state, session_id, client_continuation_id);
@@ -2616,7 +2654,7 @@ async fn materialize_submission_session_v1(
     };
     match materialized_session.kind {
         PromptSessionMaterializationKind::Created => {
-            if submission_mode.is_continuation() {
+            if !matches!(submission_mode, ConversationSubmissionMode::UserPrompt) {
                 return Err(String::from(
                     "ERR_CONVERSATION_CONTINUE_CANNOT_CREATE_SESSION",
                 ));
@@ -2686,7 +2724,19 @@ async fn materialize_submission_session_v1(
                 accepted_input,
             )?;
             match submission_mode {
-                ConversationSubmissionMode::UserPrompt => {
+                ConversationSubmissionMode::UserPrompt
+                | ConversationSubmissionMode::ToolClockRecovery(_) => {
+                    if let ConversationSubmissionMode::ToolClockRecovery(expected) = submission_mode
+                        && authority
+                            .handle
+                            .read_resident_durable(|document| document.closed_tool_clock_failure())
+                            .map_err(|error| error.to_string())?
+                            != Some(*expected)
+                    {
+                        return Err(String::from(
+                            "The failed tool turn has already been superseded.",
+                        ));
+                    }
                     idle_root_input::submit_root_input_when_idle(
                         state,
                         &authority.handle,
@@ -2833,8 +2883,16 @@ async fn service_start_conversation_execution(
         .map(composer_attachment_draft_scope)
         .transpose()?;
     let prompt = match (&submission_mode, prompt) {
-        (ConversationSubmissionMode::UserPrompt, Some(prompt)) => prompt.trim().to_string(),
-        (ConversationSubmissionMode::UserPrompt, None) => {
+        (
+            ConversationSubmissionMode::UserPrompt
+            | ConversationSubmissionMode::ToolClockRecovery(_),
+            Some(prompt),
+        ) => prompt.trim().to_string(),
+        (
+            ConversationSubmissionMode::UserPrompt
+            | ConversationSubmissionMode::ToolClockRecovery(_),
+            None,
+        ) => {
             return Err(String::from("A user submission requires prompt text."));
         }
         (ConversationSubmissionMode::Continuation, prompt) => {
@@ -3227,7 +3285,7 @@ async fn service_start_conversation_execution(
         )?
     };
     if let ExistingSubmissionQueueDecision::Queue { session_id } = queue_decision {
-        if submission_mode.is_continuation() {
+        if !matches!(submission_mode, ConversationSubmissionMode::UserPrompt) {
             return Err(String::from("ERR_CONVERSATION_CONTINUE_SESSION_BUSY"));
         }
         let v1_authority = existing_submission_v1_authority.as_ref().ok_or_else(|| {

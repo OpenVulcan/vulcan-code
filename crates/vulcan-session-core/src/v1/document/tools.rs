@@ -15,6 +15,13 @@ use crate::v1::ids::{ApiCallId, RequestStreamId, Seq, ToolCallId, TurnId};
 use std::collections::BTreeSet;
 use vulcan_change_set::{PersistentChangeSet, validate_persistent_change_set};
 
+/// A live tool can span a system clock adjustment. Keep its completion on or after its start.
+/// 工具执行期间可能发生系统校时。新写入的完成时间不能早于开始时间。
+fn tool_completion_time(start: Option<i64>, observed: i64) -> Result<i64, DomainError> {
+    validate_timestamp("tool.finished_at_ms", observed)?;
+    Ok(start.map_or(observed, |start| start.max(observed)))
+}
+
 /// Complete terminal update for one existing tool-call event.
 /// 一条既有工具调用事件的完整终态更新。
 #[derive(Debug, Clone, PartialEq)]
@@ -766,14 +773,14 @@ impl SessionDocument {
         &mut self,
         api_call_id: ApiCallId,
         tool_call_id: ToolCallId,
-        completion: ToolCompletion,
+        mut completion: ToolCompletion,
     ) -> Result<IdempotentMutation<ToolCompletionReceipt>, DomainError> {
-        if self
-            .require_tool_for_api(api_call_id, tool_call_id)?
-            .1
-            .tool_name
-            != "wait_question"
-        {
+        let (_, tool) = self.require_tool_for_api(api_call_id, tool_call_id)?;
+        if !is_terminal_tool_status(tool.status) {
+            completion.finished_at_ms =
+                tool_completion_time(tool.started_at_ms, completion.finished_at_ms)?;
+        }
+        if tool.tool_name != "wait_question" {
             return self.finish_tool_terminal(api_call_id, tool_call_id, completion);
         }
         // Publish the answer receipt with its actual tool output, never before that output exists.
@@ -943,7 +950,7 @@ impl SessionDocument {
         &mut self,
         api_call_id: ApiCallId,
         tool_call_id: ToolCallId,
-        completion: ToolCompletion,
+        mut completion: ToolCompletion,
     ) -> Result<IdempotentMutation<ToolCompletionReceipt>, DomainError> {
         validate_tool_completion_changeset(completion.changeset.as_ref())?;
         let (seq, current, started_at_ms) = {
@@ -970,13 +977,7 @@ impl SessionDocument {
                 actual: tool_status_name(completion.status),
             });
         }
-        validate_timestamp("tool.finished_at_ms", completion.finished_at_ms)?;
-        if started_at_ms.is_some_and(|started_at_ms| completion.finished_at_ms < started_at_ms) {
-            return Err(DomainError::ImmutableFieldMutation {
-                entity: "tool_call",
-                field: "lifecycle_timestamps",
-            });
-        }
+        completion.finished_at_ms = tool_completion_time(started_at_ms, completion.finished_at_ms)?;
         let output =
             canonical_terminal_tool_output(tool_call_id, completion.status, completion.output)?;
         self.update_tool_in_place(
@@ -1033,13 +1034,7 @@ impl SessionDocument {
                 actual: tool_status_name(current),
             });
         }
-        validate_timestamp("tool.finished_at_ms", now_ms)?;
-        if started_at_ms.is_some_and(|started_at_ms| now_ms < started_at_ms) {
-            return Err(DomainError::ImmutableFieldMutation {
-                entity: "tool_call",
-                field: "lifecycle_timestamps",
-            });
-        }
+        let now_ms = tool_completion_time(started_at_ms, now_ms)?;
         let output = canonical_terminal_tool_output(
             tool_call_id,
             ToolCallStatus::Cancelled,

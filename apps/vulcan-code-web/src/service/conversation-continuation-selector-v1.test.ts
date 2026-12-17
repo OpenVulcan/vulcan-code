@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { selectConversationContinueCandidateV1, selectQueuedTurnDispatchCandidateV1 } from "./conversation-continuation-selector-v1";
+import { selectClosedToolClockRecovery, selectConversationContinueCandidateV1, selectQueuedTurnDispatchCandidateV1 } from "./conversation-continuation-selector-v1";
 import type { ConversationEventWindowControllerSnapshot } from "./conversation-event-window-controller";
 import type {
   ApiPurposeKind,
@@ -108,6 +108,27 @@ function snapshot(
 }
 
 describe("V1 conversation continuation selector", () => {
+  it("offers explicit recovery only for a saved tool batch and the matching legacy clock failure", () => {
+    const started = summary(1, apiStarted(3));
+    const tool = summary(2, {
+      kind: "tool_call", api_call_id: 3, tool_call_id: 4, request_stream_id: "item",
+      tool_name: "shell_command", status: "completed", input: {}, output: { ok: true }, finished_at_ms: 18,
+    });
+    const stats = summary(3, {
+      ...apiStats(3, "forbidden", "failed", "unknown") as ApiStatsEventBody,
+      error: {
+        category: "unknown", error_code: "stream_finished_without_v1_api_terminal",
+        message: "Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: invalid physical API terminal fact field timing.completed_at_ms",
+      },
+    });
+    const boundary = summary(4, { kind: "turn_boundary", purpose: "business", reason: "failed", outcome: "stopped" });
+    const closed = (events: ConversationEventSummary[]) => snapshot(events, { openTurnId: null });
+    expect(selectClosedToolClockRecovery(closed([started, tool, stats, boundary]))).not.toBeNull();
+    expect(selectConversationContinueCandidateV1(snapshot([started, tool, stats]))).not.toBeNull();
+    expect(selectClosedToolClockRecovery(closed([started, stats, boundary]))).toBeNull();
+    expect(selectClosedToolClockRecovery(closed([started, tool, stats, boundary, { ...summary(5, apiStarted(6)), turn_id: 99 }]))).toBeNull();
+    expect(selectClosedToolClockRecovery(closed([started, tool, summary(3, apiStats(3, "forbidden", "failed", "unknown")), boundary]))).toBeNull();
+  });
 
   it("recovers only the original queued root before a business request starts", () => {
     // queuedInput identifies the durable root and retains its action across auxiliary APIs.

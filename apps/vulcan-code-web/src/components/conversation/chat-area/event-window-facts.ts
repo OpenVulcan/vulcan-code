@@ -1,5 +1,5 @@
 import React from "react";
-import { selectConversationContinueCandidateV1, selectQueuedTurnDispatchCandidateV1 } from "@/service/conversation-continuation-selector-v1";
+import { selectClosedToolClockRecovery, selectConversationContinueCandidateV1, selectQueuedTurnDispatchCandidateV1 } from "@/service/conversation-continuation-selector-v1";
 import type { ConversationEventWindowControllerSnapshot } from "@/service/conversation-event-window-controller";
 import { isTerminalApiStatsStatus, type ConversationEventSummary } from "@/service/conversation-event-window-store";
 import { selectConversationSessionTodolistV1 } from "@/service/conversation-session-tools-v1";
@@ -92,7 +92,7 @@ function selectActiveRequestStartedAtMs(snapshot: ConversationEventWindowControl
 /** Selects the exact business continuation or an undispatched queued root in this window.
  * 选择本窗口内精确的业务继续入口或尚未派发的排程根回合。 */
 function selectRecoverableTurn(snapshot: ConversationEventWindowControllerSnapshot) {
-  return selectConversationContinueCandidateV1(snapshot) ?? selectQueuedTurnDispatchCandidateV1(snapshot);
+  return selectConversationContinueCandidateV1(snapshot) ?? selectQueuedTurnDispatchCandidateV1(snapshot) ?? selectClosedToolClockRecovery(snapshot);
 }
 
 /** Returns the snapshot owner. 返回快照归属。 */

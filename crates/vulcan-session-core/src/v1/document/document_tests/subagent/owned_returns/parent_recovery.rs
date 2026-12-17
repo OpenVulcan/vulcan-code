@@ -3,6 +3,65 @@
 use super::*;
 
 #[test]
+fn parent_clock_recovery_requires_saved_results_and_keeps_late_child_return()
+-> Result<(), DomainError> {
+    for saved in [false, true] {
+        let (mut doc, turn, execution, input) = owned_return_fixture()?;
+        let api = doc.start_api(
+            ApiPurposeKind::MainGeneration,
+            ApiRequestSnapshot::new("openai", "gpt-5"),
+            T0 + 3,
+        )?;
+        let tool = doc.start_tool(
+            api,
+            "shell_command",
+            ToolPayload::try_new(serde_json::json!({}))?,
+            None,
+            T0 + 4,
+        )?;
+        if saved {
+            doc.finish_tool(
+                api,
+                tool,
+                tool_completion(
+                    Some(ToolPayload::try_new(serde_json::json!({"exit": 0}))?),
+                    ToolCallStatus::Completed,
+                    T0 + 5,
+                ),
+            )?;
+        }
+        doc.settle_business_execution_failure(
+            "stream_finished_without_v1_api_terminal",
+            Some("Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: invalid physical API terminal fact field timing.completed_at_ms"),
+            T0 + 6,
+        )?;
+        doc.complete_child_task_with_return(execution, input, T0 + 7)?;
+        doc.rebuild_derived_state()?;
+        assert_eq!(doc.closed_tool_clock_failure(), None);
+        assert_eq!(doc.open_turn_awaits_continue(), saved);
+        assert!(doc.pending_subagent_return_dispatch()?.is_some());
+        let request =
+            ContinuationRequest::new(ClientActionId::try_new("resume-parent-clock")?, "", vec![]);
+        let result = doc.continue_open_turn(request.clone(), T0 + 8);
+        if saved {
+            let receipt = result?.into_value();
+            assert_eq!(receipt.turn_id, turn);
+            assert_eq!(
+                doc.continue_open_turn(request, T0 + 9)?,
+                IdempotentMutation::Idempotent(receipt)
+            );
+            assert!(doc.pending_subagent_return_dispatch()?.is_some());
+        } else {
+            assert!(matches!(
+                result,
+                Err(DomainError::ContinuationNotEligible { .. })
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[test]
 fn repeated_stops_preserve_policy_after_live_or_cold_failure() -> Result<(), DomainError> {
     for policy in [
         ContinuationEligibility::Allowed,
