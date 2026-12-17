@@ -905,6 +905,15 @@ impl SessionDocument {
         )? {
             return Ok(IdempotentMutation::Idempotent(existing_turn_id));
         }
+        // Revalidate inside the mutation, after replay lookup and before superseding any turn.
+        // 在修改内复核，位于幂等查找之后、取代任何回合之前。
+        if client_action_id.is_tool_clock_recovery()
+            && self.closed_tool_clock_failure().as_ref() != Some(&client_action_id)
+        {
+            return Err(DomainError::ContinuationNotEligible {
+                reason: "stale_tool_clock_recovery",
+            });
+        }
         self.require_client_action_unused(&client_action_id)?;
         let text = validate_user_input(text, &resource_ids)?;
         // A user can supersede a retained late return that has not started inference, including after Stop.

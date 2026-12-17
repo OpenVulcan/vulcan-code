@@ -18,9 +18,10 @@ use crate::v1::collaboration::{
 use crate::v1::config::{GoalState, MetadataDocument};
 use crate::v1::errors::DomainError;
 use crate::v1::event::{
-    ApiCallStatus, ApiPurposeKind, ApiStatsEvent, AssistantSemanticStatus, ContinuationEligibility,
-    ConversationEvent, EventBody, EventVisibility, ExecutionControlEvent, ExecutionControlKind,
-    SystemContextEvent, SystemContextOperation, SystemContextScope, SystemRoleHint, ToolCallStatus,
+    ApiCallStatus, ApiEndReason, ApiErrorCategory, ApiPurposeKind, ApiStatsEvent,
+    AssistantSemanticStatus, ContinuationEligibility, ConversationEvent, EventBody,
+    EventVisibility, ExecutionControlEvent, ExecutionControlKind, SystemContextEvent,
+    SystemContextOperation, SystemContextScope, SystemRoleHint, ToolCallEvent, ToolCallStatus,
     TurnBoundaryEvent, TurnBoundaryPurpose, TurnClosureReason, TurnOutcome, TurnStatsEvent,
     UserInputEvent, UserInputSource,
 };
@@ -601,7 +602,7 @@ impl SessionDocument {
 
     /// Only the latest failed business turn may supply a recovery root.
     /// 仅最近一个失败的业务回合可以提供恢复起点。
-    pub fn closed_tool_clock_failure(&self) -> Option<TurnId> {
+    pub fn closed_tool_clock_failure(&self) -> Option<ClientActionId> {
         if self.active_api.is_some() || self.active_turn.as_ref().is_some_and(|turn| !turn.closed) {
             return None;
         }
@@ -618,33 +619,99 @@ impl SessionDocument {
         {
             return None;
         }
-        let stats = events.find_map(|event| match &event.event {
-            EventBody::ApiStats(stats) => Some(stats),
+        let (event, stats) = events.find_map(|event| match &event.event {
+            EventBody::ApiStats(stats) => Some((event, stats)),
             _ => None,
         })?;
-        self.has_saved_clock_failure(turn_id, stats)
-            .then_some(turn_id)
+        self.saved_clock_tools(event, stats)?;
+        Self::clock_action(event, stats)
+    }
+
+    fn clock_action(event: &ConversationEvent, stats: &ApiStatsEvent) -> Option<ClientActionId> {
+        ClientActionId::try_new(format!(
+            "tool-clock:{}:{}:{}:{}",
+            event.turn_id?.value(),
+            stats.api_call_id.value(),
+            event.seq.value(),
+            event.created_at_ms
+        ))
+        .ok()
+    }
+
+    /// Follow only the recovery root or an explicit in-turn resume. A new user request
+    /// ends duplicate suppression, while agent messages cannot lift it.
+    /// 只跟随恢复根或回合内显式继续。新的用户输入解除防重，代理消息不能解除。
+    pub(super) fn recovery_tools(&self, turn: TurnId) -> Vec<&ToolCallEvent> {
+        let mut events = self.events.iter().rev();
+        let mut resumed = false;
+        while let Some(event) = events.next() {
+            if event.turn_id.is_some_and(|id| id != turn) {
+                break;
+            }
+            match &event.event {
+                EventBody::UserInput(input)
+                    if input.input_source != UserInputSource::AgentMessage =>
+                {
+                    if input.input_source == UserInputSource::Root
+                        && input.client_action_id.is_tool_clock_recovery()
+                    {
+                        for previous in events {
+                            if let EventBody::ApiStats(stats) = &previous.event {
+                                if Self::clock_action(previous, stats).as_ref()
+                                    == Some(&input.client_action_id)
+                                {
+                                    return self
+                                        .saved_clock_tools(previous, stats)
+                                        .unwrap_or_default();
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+                EventBody::ExecutionControl(control)
+                    if control.control_kind == ExecutionControlKind::TurnResumed =>
+                {
+                    resumed = true
+                }
+                EventBody::ApiStats(stats) if resumed && stats.status == ApiCallStatus::Failed => {
+                    if let Some(tools) = self.saved_clock_tools(event, stats) {
+                        return tools;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Vec::new()
     }
 
     /// Historical hosts persisted a generic failure code. Require both the specific diagnostic
     /// and every durable tool output from that exact API before allowing manual recovery.
     /// 旧版只保存通用错误码。手动恢复必须同时匹配特定诊断及该次 API 的全部可靠工具输出。
-    fn has_saved_clock_failure(&self, turn_id: TurnId, stats: &ApiStatsEvent) -> bool {
+    fn saved_clock_tools(
+        &self,
+        terminal: &ConversationEvent,
+        stats: &ApiStatsEvent,
+    ) -> Option<Vec<&ToolCallEvent>> {
+        let turn_id = terminal.turn_id?;
         if stats.status != ApiCallStatus::Failed
+            || stats.end_reason != Some(ApiEndReason::Unknown)
+            || stats.continuation_eligibility != ContinuationEligibility::Forbidden
             || !matches!(stats.purpose, ApiPurposeKind::MainGeneration | ApiPurposeKind::Continue | ApiPurposeKind::RetryGeneration | ApiPurposeKind::Subagent)
             || !stats.error.as_ref().is_some_and(|error| {
-                matches!(error.error_code.as_deref(), Some("stream_finished_without_v1_api_terminal" | "stream_failed_after_v1_api_terminal" | "tool_result_persistence_failed"))
+                error.category == ApiErrorCategory::Unknown && matches!(error.error_code.as_deref(), Some("stream_finished_without_v1_api_terminal" | "stream_failed_after_v1_api_terminal" | "tool_result_persistence_failed"))
                     && error.message.contains("Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: invalid physical API terminal fact field timing.")
             })
         {
-            return false;
+            return None;
         }
-        let mut found = false;
+        let mut tools = Vec::new();
         for event in self
             .events
             .iter()
             .rev()
-            .filter(|event| event.turn_id == Some(turn_id))
+            .filter(|event| event.seq < terminal.seq && event.turn_id == Some(turn_id))
         {
             match &event.event {
                 EventBody::ToolCall(tool) if tool.api_call_id == stats.api_call_id => {
@@ -657,12 +724,12 @@ impl SessionDocument {
                     ) || tool.output.is_none()
                         || tool.finished_at_ms.is_none()
                     {
-                        return false;
+                        return None;
                     }
-                    found = true;
+                    tools.push(tool);
                 }
                 EventBody::ApiStarted(start) if start.api_call_id == stats.api_call_id => {
-                    return found;
+                    return (!tools.is_empty()).then_some(tools);
                 }
                 EventBody::ApiStarted(start)
                     if !matches!(
@@ -670,12 +737,12 @@ impl SessionDocument {
                         ApiPurposeKind::QuestionExecution | ApiPurposeKind::Compaction
                     ) =>
                 {
-                    return false;
+                    return None;
                 }
                 _ => {}
             }
         }
-        false
+        None
     }
 
     /// Validates that the latest business API terminal permits an explicit Continue.
@@ -759,7 +826,7 @@ impl SessionDocument {
         // A parent pause owns result delivery only. It cannot override transport replay safety.
         // 父回合暂停仅保留结果交付权，不能覆盖传输层的重放安全判定。
         if terminal.continuation_eligibility == ContinuationEligibility::Allowed
-            || self.has_saved_clock_failure(turn_id, terminal)
+            || self.saved_clock_tools(terminal_event, terminal).is_some()
         {
             Ok(())
         } else {

@@ -147,7 +147,8 @@ export function selectConversationContinueCandidateV1(
  * Core 准入恢复前会重新校验该批工具的可靠结果。 */
 function savedToolClockFailure(snapshot: ConversationEventWindowControllerSnapshot, stats: ApiStatsSummary): boolean {
   const { error, status, purpose, api_call_id } = stats.event;
-  if (status !== "failed" || !isBusinessApiPurpose(purpose)
+  if (status !== "failed" || stats.event.end_reason !== "unknown" || error?.category !== "unknown"
+    || stats.event.continuation_eligibility !== "forbidden" || !isBusinessApiPurpose(purpose)
     || !error?.message.includes("Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: invalid physical API terminal fact field timing.")
     || !["stream_finished_without_v1_api_terminal", "stream_failed_after_v1_api_terminal", "tool_result_persistence_failed"].includes(error.error_code ?? "")) return false;
   let found = false;
@@ -182,6 +183,7 @@ export function selectClosedToolClockRecovery(snapshot: ConversationEventWindowC
         session_id,
         ui_identity: JSON.stringify([session_id, window_generation, turn, item.seq, "tool-clock"]),
         closedClockRecovery: true,
+        recoveryActionId: `tool-clock:${turn}:${event.api_call_id}:${item.seq}:${item.created_at_ms}`,
       };
     }
   }

@@ -114,6 +114,12 @@ impl RequestStreamId {
 pub struct ClientActionId(String);
 
 impl ClientActionId {
+    /// Reserved for a manual follow-up tied to one legacy timing failure.
+    /// 专用于绑定到一次旧版计时失败的手动接续。
+    pub fn is_tool_clock_recovery(&self) -> bool {
+        self.as_str().starts_with("tool-clock:")
+    }
+
     /// Constructs one exact bounded client action identity.
     /// 构造一个精确且有界的客户端动作身份。
     ///

@@ -109,9 +109,9 @@ vi.mock("@/state/conversation-live-stream-context", () => ({
 // The transcript and composer stop at their slots: the transcript shows its tail status, the dock its floating status.
 // 转录与输入区止于各自插槽：转录显示尾部状态，停靠层显示悬浮状态。
 vi.mock("@/components/conversation/conversation-branch-workspace-v1", () => ({
-  ConversationBranchWorkspaceV1: (props: { transientReasoningStatus?: React.ReactNode }) => {
+  ConversationBranchWorkspaceV1: (props: { transientReasoningStatus?: React.ReactNode; footer?: React.ReactNode }) => {
     transcriptRenders += 1;
-    return <section data-testid="transcript">{props.transientReasoningStatus}</section>;
+    return <section data-testid="transcript">{props.transientReasoningStatus}{props.footer}</section>;
   },
 }));
 vi.mock("@/components/conversation/chat-area/composer-dock-layer", () => ({
@@ -200,6 +200,37 @@ describe("session runtime cue placement", () => {
   async function stream(events: ConversationEventSummary[]) {
     await React.act(async () => publishEvents(events));
   }
+
+  it("binds retries of the closed clock failure to the same terminal across window reloads", async () => {
+    const events: ConversationEventSummary[] = [];
+    const add = (seq: number, event: ConversationEventBody) => events.push({
+      seq, event, turn_id: 7, event_revision: 1, created_at_ms: seq + 100, updated_at_ms: seq + 100, visibility: "ui_only",
+    });
+    add(2, { kind: "api_started", api_call_id: 8, purpose: "main_generation", request: { provider: "test", model: "test" } });
+    add(3, { kind: "tool_call", api_call_id: 8, tool_call_id: 9, tool_name: "file_write", request_stream_id: "stream",
+      status: "completed", input: {}, output: { ok: true }, finished_at_ms: 103 });
+    add(4, {
+      kind: "api_stats", api_call_id: 8, purpose: "main_generation", provider: "test", model: "test",
+      usage: {}, status: "failed", end_reason: "unknown", continuation_eligibility: "forbidden", timing: { completed_at_ms: 104 },
+      error: {
+        category: "unknown", error_code: "stream_finished_without_v1_api_terminal",
+        message: "Tool recovery durability barrier was rejected before execution could advance: V1 session domain failure: invalid physical API terminal fact field timing.completed_at_ms",
+      },
+    });
+    add(5, { kind: "turn_boundary", purpose: "business", reason: "failed", outcome: "stopped" });
+    const onContinueConversation = vi.fn(async () => false);
+    await render({ ...chatAreaProps("stopped"), onContinueConversation });
+    for (const window_generation of [1, 2]) {
+      await React.act(async () => publishWindow({
+        ...eventWindow, events, owner: { session_id: "test-playwright", window_generation },
+      }));
+      const button = host.querySelector<HTMLButtonElement>("button[data-continue]");
+      expect(button?.disabled).toBe(false);
+      await React.act(async () => { button?.click(); });
+      expect(onContinueConversation).toHaveBeenLastCalledWith("test-playwright", "tool-clock:7:8:4:104", null, undefined);
+    }
+    expect(onContinueConversation).toHaveBeenCalledTimes(2);
+  });
 
   // The live run can resume before the event window receives the end of the interrupted state.
   // 实时执行可能先恢复，事件窗口稍后才收到中断状态已解除的事件。

@@ -1575,6 +1575,12 @@ impl VulcanToolExecutor for VulcanManagedToolRuntimeBridge {
         request: &CoreToolInvocationRequest,
     ) -> Result<CoreToolInvocationResult, VulcanCoreError> {
         let (identity, binding) = self.take_prepared_invocation_identity(request)?;
+        if let Some(original) = identity.recovered_tool {
+            return self.redact_sensitive_tool_result(build_tool_failure_invocation_result(
+                request,
+                format!("Duplicate operation skipped during recovery. Tool call {} already returned. Use its saved result. Do not repeat this operation.", original.value()),
+            ));
+        }
         let Some(definition) = self.definitions_by_id.get(&request.tool_name) else {
             return self.redact_sensitive_tool_result(build_tool_failure_invocation_result(
                 request,

@@ -73,12 +73,26 @@ fn saved_tool_clock_failure_recovers_without_executing_tools_again() -> Result<(
         doc.segment_catalog().to_vec(),
         restored,
     )?;
-    assert_eq!(doc.closed_tool_clock_failure(), Some(turn));
-    let root = ClientInputSubmission::new(
-        ClientActionId::try_new("clock-followup")?,
+    let action = doc.closed_tool_clock_failure().expect("saved recovery");
+    let stale = ClientInputSubmission::new(
+        ClientActionId::try_new(format!("{}9", action.as_str()))?,
         "Continue",
         vec![],
     );
+    assert!(matches!(
+        doc.submit_root_input_after_execution_ended(stale, T0 + 7),
+        Err(DomainError::ContinuationNotEligible {
+            reason: "stale_tool_clock_recovery"
+        })
+    ));
+    assert_eq!(doc.closed_tool_clock_failure().as_ref(), Some(&action));
+    let root = ClientInputSubmission::new(action, "Continue", vec![]);
+    let mut superseded = doc.clone();
+    superseded.submit_root_input_fixture("different task", vec![], T0 + 7)?;
+    assert!(matches!(
+        superseded.submit_root_input_after_execution_ended(root.clone(), T0 + 8),
+        Err(DomainError::ContinuationNotEligible { .. })
+    ));
     let next = doc
         .submit_root_input_after_execution_ended(root.clone(), T0 + 7)?
         .into_value();
@@ -108,6 +122,49 @@ fn saved_tool_clock_failure_recovers_without_executing_tools_again() -> Result<(
     assert_eq!(results, [(tool, output)]);
     let next_request = ApiRequestSnapshot::new("opencode-go", "deepseek-v4.1-flash");
     let next_api = doc.start_api(ApiPurposeKind::MainGeneration, next_request.clone(), T0 + 9)?;
+    let mut replay = doc.clone();
+    replay.rebuild_derived_state()?;
+    let mut batch = Vec::new();
+    for (stream, args) in [
+        (
+            "repeated",
+            serde_json::json!({"command":"echo ok", "title":"new label"}),
+        ),
+        (
+            "different",
+            serde_json::json!({"command":"echo ok", "cwd":"other"}),
+        ),
+    ] {
+        batch.push(ToolPreparation {
+            request_stream_id: RequestStreamId::try_new(stream)?,
+            tool_name: "shell_command".into(),
+            input: ToolPayload::try_new(args)?,
+            provider_tool_call_id: Some(stream.into()),
+        });
+    }
+    let receipt = replay
+        .prepare_tool_batch(next_api, batch.clone(), T0 + 10)?
+        .into_value();
+    for entry in &receipt.tools {
+        assert_eq!(
+            entry.recovered_tool,
+            (entry.request_stream_id.as_str() == "repeated").then_some(tool)
+        );
+    }
+    assert_eq!(
+        replay.prepare_tool_batch(next_api, batch.clone(), T0 + 11)?,
+        IdempotentMutation::Idempotent(receipt)
+    );
+    let normal =
+        superseded.start_api(ApiPurposeKind::MainGeneration, next_request.clone(), T0 + 9)?;
+    assert!(
+        superseded
+            .prepare_tool_batch(normal, batch, T0 + 10)?
+            .into_value()
+            .tools
+            .iter()
+            .all(|entry| entry.recovered_tool.is_none())
+    );
     complete_ok_for_request(&mut doc, next_api, next_request, None, T0 + 10)?;
     doc.rebuild_derived_state()?;
     Ok(())

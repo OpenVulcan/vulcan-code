@@ -1275,6 +1275,7 @@ async fn context7_is_discovered_and_dispatched_as_a_prompt_skill() {
             .install_prepared_invocation_identities(
                 std::slice::from_ref(&call),
                 vec![PreparedToolReceipt {
+                    recovered_tool: None,
                     turn_id: TurnId::try_new(1).unwrap(),
                     api_call_id: ApiCallId::try_new(number).unwrap(),
                     tool_call_id: ToolCallId::try_new(number).unwrap(),
@@ -1863,6 +1864,7 @@ entries:
             .install_prepared_invocation_identities(
                 std::slice::from_ref(&call),
                 vec![PreparedToolReceipt {
+                    recovered_tool: None,
                     turn_id: TurnId::try_new(1).unwrap(),
                     api_call_id: ApiCallId::try_new(number).unwrap(),
                     tool_call_id: ToolCallId::try_new(number).unwrap(),
@@ -2094,6 +2096,7 @@ async fn configured_mcp_respects_project_scope_and_implicit_exposure() {
             .install_prepared_invocation_identities(
                 std::slice::from_ref(&invocation),
                 vec![PreparedToolReceipt {
+                    recovered_tool: None,
                     turn_id: TurnId::try_new(1).unwrap(),
                     request_stream_id: RequestStreamId::try_new("fixture-stream").unwrap(),
                     api_call_id: ApiCallId::try_new(1).unwrap(),

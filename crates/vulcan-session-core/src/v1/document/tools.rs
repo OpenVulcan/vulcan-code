@@ -85,10 +85,34 @@ pub struct ToolPreparation {
     pub provider_tool_call_id: Option<String>,
 }
 
+// A shell title is presentation metadata. Preserve every other argument, including cwd and stdin.
+// 命令标题只用于展示。保留其余全部参数，包括工作目录与标准输入。
+fn recovered_tool(tools: &[&ToolCallEvent], name: &str, input: &ToolPayload) -> Option<ToolCallId> {
+    let without_title = |payload: &ToolPayload| {
+        let mut value = payload.clone().into_value();
+        if let Some(object) = value.as_object_mut() {
+            object.remove("title");
+        }
+        value
+    };
+    tools
+        .iter()
+        .find(|tool| {
+            tool.tool_name == name
+                && (&tool.input == input
+                    || (name == "shell_command"
+                        && without_title(&tool.input) == without_title(input)))
+        })
+        .map(|tool| tool.tool_call_id)
+}
+
 /// Durable local identity reserved for one prepared Provider tool call.
 /// 为一条已准备 Provider 工具调用预留的持久化本地身份。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PreparedToolReceipt {
+    /// Original saved call if the model requested the same operation during recovery.
+    /// 恢复中模型再次请求相同操作时，指向原已保存调用。
+    pub recovered_tool: Option<ToolCallId>,
     /// Exact turn bound to the durable ToolCall event.
     /// 与持久 ToolCall 事件绑定的精确回合。
     pub turn_id: TurnId,
@@ -425,7 +449,9 @@ impl SessionDocument {
         let mut staged_allocator = self.id_allocator;
         let mut tool_receipts = Vec::with_capacity(preparations.len());
         let mut staged_events = Vec::with_capacity(preparations.len());
+        let saved = self.recovery_tools(api.turn_id);
         for preparation in preparations {
+            let recovered_tool = recovered_tool(&saved, &preparation.tool_name, &preparation.input);
             let tool_call_id = ToolCallId::try_new(staged_allocator.next_local_id()?)?;
             let seq = staged_allocator.next_seq()?;
             let expected = self.resident_start_seq
@@ -465,6 +491,7 @@ impl SessionDocument {
             });
             api.tool_seqs.push(seq);
             tool_receipts.push(PreparedToolReceipt {
+                recovered_tool,
                 turn_id: api.turn_id,
                 api_call_id,
                 tool_call_id,
@@ -556,6 +583,11 @@ impl SessionDocument {
             });
         }
         let mut receipts = Vec::with_capacity(existing.len());
+        let saved = existing
+            .first()
+            .and_then(|(event, _)| event.turn_id)
+            .map(|turn| self.recovery_tools(turn))
+            .unwrap_or_default();
         for (index, ((event, tool), preparation)) in existing.iter().zip(preparations).enumerate() {
             if tool.request_stream_id != preparation.request_stream_id
                 || tool.tool_name != preparation.tool_name
@@ -580,6 +612,7 @@ impl SessionDocument {
                 }
             }
             receipts.push(PreparedToolReceipt {
+                recovered_tool: recovered_tool(&saved, &tool.tool_name, &tool.input),
                 turn_id: event.turn_id.ok_or(DomainError::InvalidToolIdentity {
                     field: "prepared_batch_turn_id",
                 })?,

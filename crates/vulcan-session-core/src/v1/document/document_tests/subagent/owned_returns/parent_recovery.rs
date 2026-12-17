@@ -51,6 +51,10 @@ fn parent_clock_recovery_requires_saved_results_and_keeps_late_child_return()
                 IdempotentMutation::Idempotent(receipt)
             );
             assert!(doc.pending_subagent_return_dispatch()?.is_some());
+            doc.rebuild_derived_state()?;
+            let saved = doc.recovery_tools(turn);
+            assert_eq!(saved.len(), 1);
+            assert_eq!(saved.first().unwrap().tool_call_id, tool);
         } else {
             assert!(matches!(
                 result,

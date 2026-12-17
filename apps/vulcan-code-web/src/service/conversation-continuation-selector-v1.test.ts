@@ -123,7 +123,13 @@ describe("V1 conversation continuation selector", () => {
     });
     const boundary = summary(4, { kind: "turn_boundary", purpose: "business", reason: "failed", outcome: "stopped" });
     const closed = (events: ConversationEventSummary[]) => snapshot(events, { openTurnId: null });
-    expect(selectClosedToolClockRecovery(closed([started, tool, stats, boundary]))).not.toBeNull();
+    const candidate = selectClosedToolClockRecovery(closed([started, tool, stats, boundary]));
+    expect(candidate?.recoveryActionId).toBe(`tool-clock:${OPEN_TURN_ID}:3:${stats.seq}:${stats.created_at_ms}`);
+    const changed = { ...stats, created_at_ms: stats.created_at_ms + 1 };
+    expect(selectClosedToolClockRecovery(closed([started, tool, changed, boundary]))?.recoveryActionId)
+      .not.toBe(candidate?.recoveryActionId);
+    const interrupted = summary(5, { ...tool.event as Extract<ConversationEventBody, { kind: "tool_call" }>, status: "interrupted", tool_call_id: 7 });
+    expect(selectClosedToolClockRecovery(closed([started, tool, interrupted, stats, boundary]))).toBeNull();
     expect(selectConversationContinueCandidateV1(snapshot([started, tool, stats]))).not.toBeNull();
     expect(selectClosedToolClockRecovery(closed([started, stats, boundary]))).toBeNull();
     expect(selectClosedToolClockRecovery(closed([started, tool, stats, boundary, { ...summary(5, apiStarted(6)), turn_id: 99 }]))).toBeNull();

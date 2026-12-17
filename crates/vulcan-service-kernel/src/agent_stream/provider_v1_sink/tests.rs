@@ -3427,6 +3427,7 @@ async fn tool_batch_persists_prepared_running_finished_and_unique_stats() {
             prepared
                 .iter()
                 .map(|(seq, tool)| PreparedToolInvocationIdentity {
+                    recovered_tool: None,
                     turn_id: root_turn_id,
                     api_call_id: tool.api_call_id,
                     tool_call_id: tool.tool_call_id,

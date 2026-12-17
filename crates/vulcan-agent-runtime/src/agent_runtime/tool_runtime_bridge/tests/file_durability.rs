@@ -99,7 +99,8 @@ fn file_write_receipt_rejection_preserves_disk_effects_without_replay() {
     let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
     // Exercise the real streaming executor, including mandatory start/finish acknowledgement.
     // 验证真实流式执行器，包括强制开始和完成确认。
-    let executor = StreamingRuntimeToolExecutor::new(bridge, sender, None, false, Vec::new());
+    let executor =
+        StreamingRuntimeToolExecutor::new(bridge.clone(), sender, None, false, Vec::new());
     // A repeated provider response would replay the same write if the controller incorrectly continued.
     // 若控制器错误继续，重复的供应商响应将重放同一次写入。
     let response = ProviderTurnResponse {
@@ -175,6 +176,7 @@ fn file_write_receipt_rejection_preserves_disk_effects_without_replay() {
                             acknowledge_tool_batch_projection_barrier_from_event(
                                 &event,
                                 vec![PreparedToolReceipt {
+                                    recovered_tool: None,
                                     turn_id: vulcan_session_core::v1::ids::TurnId::try_new(1)
                                         .expect("synthetic turn"),
                                     api_call_id: ApiCallId::try_new(1).unwrap(),
@@ -252,6 +254,43 @@ fn file_write_receipt_rejection_preserves_disk_effects_without_replay() {
             details
                 .message
                 .contains("Injected terminal receipt storage failure")
+        );
+
+        // A new provider call id must not enter the file adapter after recovery.
+        // 恢复后即使供应商换了调用编号，也不能再次进入文件适配器。
+        let repeat = ToolInvocationRequest {
+            request_stream_id: "recovery-stream".into(),
+            tool_call_id: "recovery-call".into(),
+            tool_name: "file_write".into(),
+            arguments: json!({"path":"receipt.txt", "content":"after\n"}),
+            argument_parse_error: None,
+            raw_arguments: Default::default(),
+            user_request: Default::default(),
+        };
+        bridge
+            .install_prepared_invocation_identities(
+                std::slice::from_ref(&repeat),
+                vec![PreparedToolReceipt {
+                    recovered_tool: Some(ToolCallId::try_new(2).unwrap()),
+                    turn_id: vulcan_session_core::v1::ids::TurnId::try_new(4).unwrap(),
+                    api_call_id: ApiCallId::try_new(5).unwrap(),
+                    tool_call_id: ToolCallId::try_new(6).unwrap(),
+                    request_stream_id: RequestStreamId::try_new(repeat.request_stream_id.clone())
+                        .unwrap(),
+                    tool_seq: Seq::try_new(7).unwrap(),
+                }],
+            )
+            .unwrap();
+        let skipped = bridge.execute_tool(&repeat).await.unwrap();
+        assert!(skipped.is_error);
+        assert_eq!(skipped.tool_call_id, repeat.tool_call_id);
+        let rejected = skipped.host_result.expect("canonical rejection");
+        assert_eq!(rejected["kind"], "tool_error");
+        assert_eq!(rejected["payload"]["tool_call_id"], repeat.tool_call_id);
+        assert!(
+            vulcan_change_set::persistent_change_set_from_host_result(&rejected)
+                .unwrap()
+                .is_none()
         );
     });
     assert_eq!(std::fs::read(&path).unwrap(), b"after\n");

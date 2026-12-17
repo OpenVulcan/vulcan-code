@@ -104,7 +104,7 @@ pub(super) enum ConversationSubmissionMode {
     UserPrompt,
     /// Explicit successor of a legacy closed turn with saved tool results.
     /// 显式接续已保存工具结果的旧版关闭回合。
-    ToolClockRecovery(vulcan_session_core::v1::ids::TurnId),
+    ToolClockRecovery,
     /// V1 continuation admitted by one durable ClientActionId in the current open Turn.
     /// 由当前开放回合中的可靠 ClientActionId 准入的 V1 Continue。
     Continuation,
@@ -115,9 +115,7 @@ impl ConversationSubmissionMode {
     /// 返回共享回合状态中记录的提示词来源。
     fn prompt_source(&self) -> PendingSessionPromptSource {
         match self {
-            Self::UserPrompt | Self::ToolClockRecovery(_) => {
-                PendingSessionPromptSource::UserFollowup
-            }
+            Self::UserPrompt | Self::ToolClockRecovery => PendingSessionPromptSource::UserFollowup,
             Self::Continuation => PendingSessionPromptSource::ExecutionRetry,
         }
     }
@@ -125,7 +123,7 @@ impl ConversationSubmissionMode {
     /// Returns whether this mode should append user-authored conversation records.
     /// 返回本模式是否应追加用户编写的会话记录。
     fn appends_user_records(&self) -> bool {
-        matches!(self, Self::UserPrompt | Self::ToolClockRecovery(_))
+        matches!(self, Self::UserPrompt | Self::ToolClockRecovery)
     }
 
     /// Returns whether this submission resumes one retained interrupted execution.
@@ -2259,11 +2257,27 @@ async fn service_continue_conversation_with_submission(
     // A closed business turn cannot be reopened or reuse its Hook. Admit one explicit
     // follow-up under the same dispatch lock, without replaying the failed request.
     // 已关闭的业务回合不能重开或复用原 Hook。持有同一分派锁准入显式后继，不重放失败请求。
-    if user_submission.is_none()
-        && let Some(turn) = handle
-            .read_resident_durable(|document| document.closed_tool_clock_failure())
-            .map_err(|error| error.to_string())?
-    {
+    if continuation_action_id.is_tool_clock_recovery() {
+        use vulcan_session_core::v1::event::{EventBody, UserInputSource};
+        let (expected, accepted) = handle.read_resident_durable(|document| {
+            (document.closed_tool_clock_failure(), document.events().iter().rev().any(|event| {
+                matches!(&event.event, EventBody::UserInput(input)
+                    if input.input_source == UserInputSource::Root && input.client_action_id == continuation_action_id)
+            }))
+        }).map_err(|error| error.to_string())?;
+        if user_submission.is_some() {
+            return Err(String::from(
+                "Tool recovery does not accept supplementary input.",
+            ));
+        }
+        if accepted {
+            return continuation_replay_ack_from_state(&state, session_id, client_continuation_id);
+        }
+        if expected.as_ref() != Some(&continuation_action_id) {
+            return Err(String::from(
+                "The failed tool turn has already been superseded.",
+            ));
+        }
         return service_start_conversation_execution(
             app,
             state,
@@ -2283,7 +2297,7 @@ async fn service_continue_conversation_with_submission(
             None,
             None,
             ExistingSessionHydrationPolicy::HydrateIfEmpty,
-            ConversationSubmissionMode::ToolClockRecovery(turn),
+            ConversationSubmissionMode::ToolClockRecovery,
             None,
             SubmissionActivation::Foreground,
         )
@@ -2725,18 +2739,7 @@ async fn materialize_submission_session_v1(
             )?;
             match submission_mode {
                 ConversationSubmissionMode::UserPrompt
-                | ConversationSubmissionMode::ToolClockRecovery(_) => {
-                    if let ConversationSubmissionMode::ToolClockRecovery(expected) = submission_mode
-                        && authority
-                            .handle
-                            .read_resident_durable(|document| document.closed_tool_clock_failure())
-                            .map_err(|error| error.to_string())?
-                            != Some(*expected)
-                    {
-                        return Err(String::from(
-                            "The failed tool turn has already been superseded.",
-                        ));
-                    }
+                | ConversationSubmissionMode::ToolClockRecovery => {
                     idle_root_input::submit_root_input_when_idle(
                         state,
                         &authority.handle,
@@ -2884,13 +2887,11 @@ async fn service_start_conversation_execution(
         .transpose()?;
     let prompt = match (&submission_mode, prompt) {
         (
-            ConversationSubmissionMode::UserPrompt
-            | ConversationSubmissionMode::ToolClockRecovery(_),
+            ConversationSubmissionMode::UserPrompt | ConversationSubmissionMode::ToolClockRecovery,
             Some(prompt),
         ) => prompt.trim().to_string(),
         (
-            ConversationSubmissionMode::UserPrompt
-            | ConversationSubmissionMode::ToolClockRecovery(_),
+            ConversationSubmissionMode::UserPrompt | ConversationSubmissionMode::ToolClockRecovery,
             None,
         ) => {
             return Err(String::from("A user submission requires prompt text."));

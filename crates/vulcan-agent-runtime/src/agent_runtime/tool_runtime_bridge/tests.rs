@@ -600,6 +600,7 @@ fn install_test_invocation_identity(
     tool_seq: u64,
 ) -> PreparedToolReceipt {
     let receipt = PreparedToolReceipt {
+        recovered_tool: None,
         turn_id: vulcan_session_core::v1::ids::TurnId::try_new(1).expect("synthetic turn"),
         api_call_id: ApiCallId::try_new(api_call_id).expect("test API id should be valid"),
         tool_call_id: ToolCallId::try_new(tool_call_id).expect("test tool id should be valid"),
@@ -1257,6 +1258,7 @@ fn parallel_managed_tools_receive_exact_invocation_identity() {
         .build()
         .expect("runtime should build");
     let first_identity = PreparedToolReceipt {
+        recovered_tool: None,
         turn_id: vulcan_session_core::v1::ids::TurnId::try_new(175).expect("synthetic turn"),
         api_call_id: ApiCallId::try_new(201).expect("first API id should be valid"),
         tool_call_id: ToolCallId::try_new(202).expect("first tool id should be valid"),
@@ -1265,6 +1267,7 @@ fn parallel_managed_tools_receive_exact_invocation_identity() {
         tool_seq: Seq::try_new(203).expect("first tool seq should be valid"),
     };
     let second_identity = PreparedToolReceipt {
+        recovered_tool: None,
         turn_id: vulcan_session_core::v1::ids::TurnId::try_new(175).expect("synthetic turn"),
         api_call_id: ApiCallId::try_new(201).expect("second API id should be valid"),
         tool_call_id: ToolCallId::try_new(204).expect("second tool id should be valid"),
@@ -1350,6 +1353,7 @@ fn prepared_tool_batch_barrier_installs_exact_parallel_invocation_identities() {
     ];
     let identities = vec![
         PreparedToolReceipt {
+            recovered_tool: None,
             turn_id: vulcan_session_core::v1::ids::TurnId::try_new(1).expect("synthetic turn"),
             api_call_id: ApiCallId::try_new(211).expect("prepared API id should be valid"),
             tool_call_id: ToolCallId::try_new(212).expect("first prepared tool id should be valid"),
@@ -1358,6 +1362,7 @@ fn prepared_tool_batch_barrier_installs_exact_parallel_invocation_identities() {
             tool_seq: Seq::try_new(213).expect("first prepared tool seq should be valid"),
         },
         PreparedToolReceipt {
+            recovered_tool: None,
             turn_id: vulcan_session_core::v1::ids::TurnId::try_new(1).expect("synthetic turn"),
             api_call_id: ApiCallId::try_new(211).expect("prepared API id should be valid"),
             tool_call_id: ToolCallId::try_new(214)
@@ -2202,6 +2207,7 @@ fn streaming_tool_executor_rejects_only_scoped_tool_ids() {
             &[rejected_request.clone(), allowed_request.clone()],
             vec![
                 PreparedToolReceipt {
+                    recovered_tool: None,
                     turn_id: vulcan_session_core::v1::ids::TurnId::try_new(1)
                         .expect("synthetic turn"),
                     api_call_id: ApiCallId::try_new(1401).expect("batch API id should be valid"),
@@ -2214,6 +2220,7 @@ fn streaming_tool_executor_rejects_only_scoped_tool_ids() {
                     tool_seq: Seq::try_new(1403).expect("rejected tool seq should be valid"),
                 },
                 PreparedToolReceipt {
+                    recovered_tool: None,
                     turn_id: vulcan_session_core::v1::ids::TurnId::try_new(1)
                         .expect("synthetic turn"),
                     api_call_id: ApiCallId::try_new(1401).expect("batch API id should be valid"),
