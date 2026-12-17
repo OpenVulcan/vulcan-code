@@ -850,6 +850,27 @@
       ]
     },
     {
+      "key": "deepseek-v4.1-flash-1214",
+      "aliases": [],
+      "context_window": 1048576,
+      "input_modalities": [
+        "image",
+        "text"
+      ],
+      "output_modalities": [
+        "text"
+      ],
+      "output_limit": 393216,
+      "reasoning": "native",
+      "reasoning_control": "effort_selection",
+      "reasoning_efforts": [
+        "none",
+        "low",
+        "high",
+        "max"
+      ]
+    },
+    {
       "key": "deepseek-v4.1-flash-eco",
       "aliases": [],
       "context_window": 1048000,

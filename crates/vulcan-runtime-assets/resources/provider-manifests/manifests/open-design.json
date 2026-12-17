@@ -1,8 +1,8 @@
 {
   "schema_version": "vulcan.provider-manifest.v2",
   "provider_id": "open-design",
-  "revision": 14,
-  "published_at": "2026-12-07T09:26:35Z",
+  "revision": 16,
+  "published_at": "2026-12-17T09:01:07Z",
   "engine_contract": {
     "minimum_manifest_engine": 1,
     "required_protocol_profiles": [
@@ -353,23 +353,6 @@
       }
     },
     {
-      "rule_id": "hy4-preview",
-      "matcher": {
-        "kind": "exact",
-        "value": "hy4-preview"
-      },
-      "core_model_ref": "hy4-preview",
-      "display_name": "Hy4 Preview",
-      "supported_protocols": [
-        "openai-chat-completions.v1"
-      ],
-      "selected_protocol": "openai-chat-completions.v1",
-      "capabilities": {
-        "evidence_revision": "open-design.official-efforts.2026-11-07"
-      },
-      "provenance_ref": "builtin:open-design.gateway.2026-11-07"
-    },
-    {
       "rule_id": "kimi-k2.7-code",
       "matcher": {
         "kind": "exact",
@@ -698,9 +681,10 @@
       ],
       "selected_protocol": "openai-chat-completions.v1",
       "capabilities": {
-        "evidence_revision": "open-design.catalog-tier.2026-11-07"
+        "input_resources": ["image", "file", "audio"],
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
       },
-      "provenance_ref": "builtin:open-design.catalog-tier.2026-11-07"
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
     },
     {
       "rule_id": "gemini-4-argon",
@@ -1073,10 +1057,380 @@
         "evidence_revision": "open-design.catalog-tier.2026-12-04"
       },
       "provenance_ref": "https://go.open-design.ai/models/qwen4-max/"
+    },
+    {
+      "rule_id": "claude-fable-5",
+      "matcher": {
+        "kind": "exact",
+        "value": "claude-fable-5"
+      },
+      "core_model_ref": "claude-fable-5",
+      "display_name": "Claude Fable 5",
+      "supported_protocols": [
+        "anthropic-messages.v1"
+      ],
+      "selected_protocol": "anthropic-messages.v1",
+      "capabilities": {
+        "input_resources": ["image", "file"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": [
+        "open-design.anthropic.adaptive-effort.v1"
+      ]
+    },
+    {
+      "rule_id": "claude-opus-4.8",
+      "matcher": {
+        "kind": "exact",
+        "value": "claude-opus-4.8"
+      },
+      "core_model_ref": "claude-opus-4-8",
+      "display_name": "Claude Opus 4.8",
+      "supported_protocols": [
+        "anthropic-messages.v1"
+      ],
+      "selected_protocol": "anthropic-messages.v1",
+      "capabilities": {
+        "input_resources": ["image", "file"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": [
+        "open-design.anthropic.adaptive-effort.v1"
+      ]
+    },
+    {
+      "rule_id": "claude-opus-5",
+      "matcher": {
+        "kind": "exact",
+        "value": "claude-opus-5"
+      },
+      "core_model_ref": "claude-opus-5",
+      "display_name": "Claude Opus 5",
+      "supported_protocols": [
+        "anthropic-messages.v1"
+      ],
+      "selected_protocol": "anthropic-messages.v1",
+      "capabilities": {
+        "input_resources": ["image", "file"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": [
+        "open-design.anthropic.adaptive-effort.v1"
+      ]
+    },
+    {
+      "rule_id": "claude-sonnet-5",
+      "matcher": {
+        "kind": "exact",
+        "value": "claude-sonnet-5"
+      },
+      "core_model_ref": "claude-sonnet-5",
+      "display_name": "Claude Sonnet 5",
+      "supported_protocols": [
+        "anthropic-messages.v1"
+      ],
+      "selected_protocol": "anthropic-messages.v1",
+      "capabilities": {
+        "input_resources": ["image", "file"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": [
+        "open-design.anthropic.adaptive-effort.v1"
+      ]
+    },
+    {
+      "rule_id": "deepseek-v4.1-flash-1214",
+      "matcher": {
+        "kind": "exact",
+        "value": "deepseek-v4.1-flash-1214"
+      },
+      "core_model_ref": "deepseek-v4.1-flash-1214",
+      "display_name": "DeepSeek V4.1 Flash 1214",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "reasoning_efforts": ["low", "high", "max"],
+        "context_limit": 1048000,
+        "output_limit": 128000,
+        "evidence_revision": "open-design.flash-1214-output.2026-12-17"
+      },
+      "provenance_ref": "https://go.open-design.ai/models/deepseek-v4-1-flash-1214/",
+      "request_profile_refs": [
+        "open-design.explicit-reasoning.v1",
+        "open-design.flash-1214.default-output.v1"
+      ],
+      "protocol_capabilities": {
+        "openai-chat-completions.v1": {
+          "structured_output": "json_schema",
+          "evidence_revision": "open-design.catalog-tier.2026-12-16"
+        }
+      }
+    },
+    {
+      "rule_id": "gemini-3.7-flash",
+      "matcher": {
+        "kind": "exact",
+        "value": "gemini-3.7-flash"
+      },
+      "core_model_ref": "gemini-3.7-flash",
+      "display_name": "Gemini 3.7 Flash",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": ["image", "file", "audio"],
+        "context_limit": 1048000,
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
+    },
+    {
+      "rule_id": "glm-5.2",
+      "matcher": {
+        "kind": "exact",
+        "value": "glm-5.2"
+      },
+      "core_model_ref": "glm-5.2",
+      "display_name": "GLM-5.2",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": ["low", "medium", "high"],
+        "context_limit": 1048000,
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
+    },
+    {
+      "rule_id": "glm-5.3-flashx",
+      "matcher": {
+        "kind": "exact",
+        "value": "glm-5.3-flashx"
+      },
+      "core_model_ref": "glm-5.3-flashx",
+      "display_name": "GLM-5.3 Flash-X",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
+    },
+    {
+      "rule_id": "gpt-5.6-luna",
+      "matcher": {
+        "kind": "exact",
+        "value": "gpt-5.6-luna"
+      },
+      "core_model_ref": "gpt-5.6-luna",
+      "display_name": "GPT-5.6 Luna",
+      "supported_protocols": [
+        "openai-responses.v1"
+      ],
+      "selected_protocol": "openai-responses.v1",
+      "capabilities": {
+        "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": []
+    },
+    {
+      "rule_id": "gpt-5.6-sol",
+      "matcher": {
+        "kind": "exact",
+        "value": "gpt-5.6-sol"
+      },
+      "core_model_ref": "gpt-5.6-sol",
+      "display_name": "GPT-5.6 Sol",
+      "supported_protocols": [
+        "openai-responses.v1"
+      ],
+      "selected_protocol": "openai-responses.v1",
+      "capabilities": {
+        "reasoning_efforts": ["low", "medium", "high", "xhigh", "max"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": []
+    },
+    {
+      "rule_id": "gpt-5.6-terra",
+      "matcher": {
+        "kind": "exact",
+        "value": "gpt-5.6-terra"
+      },
+      "core_model_ref": "gpt-5.6-terra",
+      "display_name": "GPT-5.6 Terra",
+      "supported_protocols": [
+        "openai-responses.v1"
+      ],
+      "selected_protocol": "openai-responses.v1",
+      "capabilities": {
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": []
+    },
+    {
+      "rule_id": "gpt-6.1-sol",
+      "matcher": {
+        "kind": "exact",
+        "value": "gpt-6.1-sol"
+      },
+      "core_model_ref": "gpt-6.1-sol",
+      "display_name": "GPT-6.1 Sol",
+      "supported_protocols": [
+        "openai-responses.v1"
+      ],
+      "selected_protocol": "openai-responses.v1",
+      "capabilities": {
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": []
+    },
+    {
+      "rule_id": "gpt-6.3-astra",
+      "matcher": {
+        "kind": "exact",
+        "value": "gpt-6.3-astra"
+      },
+      "core_model_ref": "gpt-6.3-astra",
+      "display_name": "GPT-6.3 Astra",
+      "supported_protocols": [
+        "openai-responses.v1"
+      ],
+      "selected_protocol": "openai-responses.v1",
+      "capabilities": {
+        "input_resources": ["file", "image"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16",
+      "request_profile_refs": []
+    },
+    {
+      "rule_id": "grok-4.5",
+      "matcher": {
+        "kind": "exact",
+        "value": "grok-4.5"
+      },
+      "core_model_ref": "grok-4.5",
+      "display_name": "Grok 4.5",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": ["image", "file"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
+    },
+    {
+      "rule_id": "grok-4.6",
+      "matcher": {
+        "kind": "exact",
+        "value": "grok-4.6"
+      },
+      "core_model_ref": "grok-4.6",
+      "display_name": "Grok 4.6",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": ["image", "file"],
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
+    },
+    {
+      "rule_id": "muse-ember-1.1",
+      "matcher": {
+        "kind": "exact",
+        "value": "muse-ember-1.1"
+      },
+      "core_model_ref": "muse-ember-1.1",
+      "display_name": "Muse Ember 1.1",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "input_resources": ["image", "file", "audio"],
+        "context_limit": 1048000,
+        "output_limit": 128000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
+    },
+    {
+      "rule_id": "qwen3.7-max",
+      "matcher": {
+        "kind": "exact",
+        "value": "qwen3.7-max"
+      },
+      "core_model_ref": "qwen3.7-max",
+      "display_name": "Qwen 3.7 Max",
+      "supported_protocols": [
+        "openai-chat-completions.v1"
+      ],
+      "selected_protocol": "openai-chat-completions.v1",
+      "capabilities": {
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": ["none", "low", "medium", "high"],
+        "context_limit": 1000000,
+        "output_limit": 32000,
+        "evidence_revision": "open-design.catalog-tier.2026-12-16"
+      },
+      "provenance_ref": "builtin:open-design.catalog-tier.2026-12-16"
     }
   ],
   "usage_profiles": [],
   "request_profiles": [
+    {
+      "profile_id": "open-design.flash-1214.default-output.v1",
+      "description": "Expand the host default output budget for Flash 1214 reasoning while preserving other request limits.",
+      "payload": {
+        "profile_id": "open-design.flash-1214.default-output.v1",
+        "revision": 1,
+        "steps": [
+          {
+            "op": "enum_map",
+            "path": "/max_tokens",
+            "source": "request_field",
+            "source_path": "@output_token_limit",
+            "mapping": {"32000": 128000},
+            "unmatched": "keep_literal"
+          }
+        ]
+      }
+    },
     {
       "profile_id": "open-design.explicit-reasoning.v1",
       "description": "Preserve the exact user-selected gateway effort, including explicit none, after protocol conversion.",
@@ -1980,8 +2334,16 @@
       {
         "url": "https://go.open-design.ai/models/qwen4-max/",
         "note": "Exact upstream model identifier, published protocol examples, input modalities, and reasoning effort labels."
+      },
+      {
+        "url": "builtin:open-design.catalog-tier.2026-12-16",
+        "note": "Authenticated /v1/models and ?all=true on 2026-12-16 confirmed the chat roster, input modalities and route budgets. Select Responses for GPT, Messages for Claude, Chat Completions otherwise. Exclude unverified Chat video input and unsupported Responses audio. Preserve verified MiniMax M4 vision. Use the API context limit, not the smaller Vela client context budget. The hy4-preview detail endpoint returned 404. Only the account catalog grants access."
+      },
+      {
+        "url": "https://go.open-design.ai/models/deepseek-v4-1-flash-1214/",
+        "note": "Chat Completions with image input, tools and JSON schema. The authenticated catalog reports 1048000 context and 32000 output. On 2026-12-17, streaming requests with high reasoning and max_tokens 64000 and 128000 both returned HTTP 200, text, usage and stop. The request budget is verified, not sustained generation beyond 32000 tokens."
       }
     ],
-    "verified_at": "2026-12-07T09:15:29Z"
+    "verified_at": "2026-12-17T09:01:07Z"
   }
 }

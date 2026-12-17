@@ -1,7 +1,7 @@
 {
   "schema_version": "vulcan.core-models.v1",
-  "revision": 16,
-  "published_at": "2026-12-12T06:00:28Z",
+  "revision": 17,
+  "published_at": "2026-12-16T15:06:18Z",
   "models": [
     {
       "model_id": "beam-free",
@@ -625,6 +625,23 @@
       },
       "verification": "seeded",
       "provenance_ref": "builtin:core.seed.2026-11-08"
+    },
+    {
+      "model_id": "deepseek-v4.1-flash-1214",
+      "display_name": "DeepSeek V4.1 Flash 1214",
+      "vendor": "deepseek",
+      "capabilities": {
+        "operations": ["conversation_respond"],
+        "input_resources": ["image"],
+        "output_resources": [],
+        "reasoning": "native",
+        "reasoning_control": "effort_selection",
+        "reasoning_efforts": ["none", "low", "high", "max"],
+        "context_limit": 1048576,
+        "output_limit": 393216
+      },
+      "verification": "verified",
+      "provenance_ref": "https://go.open-design.ai/models/deepseek-v4-1-flash-1214/"
     },
     {
       "model_id": "deepseek-v4.1-flash-eco",
@@ -3526,6 +3543,14 @@
       {
         "url": "builtin:opencode-go.live-catalog.2026-12-11",
         "note": "The public Go models endpoint publishes the canonical IDs, modalities, reasoning efforts and token limits of Muse Ember 1.1 and SubQ Savant 1.4. Go protocol constraints are declared in its manifest."
+      },
+      {
+        "url": "https://go.open-design.ai/models/deepseek-v4-1-flash-1214/",
+        "note": "DeepSeek V4.1 Flash 1214 native context, output capacity and image input. The authenticated Design Plan catalog supplies smaller route limits."
+      },
+      {
+        "url": "https://api-docs.deepseek.com/guides/thinking_mode/",
+        "note": "Native thinking toggle and distinct low, high and max effort levels for DeepSeek V4.1 Flash 1214."
       }
     ]
   }

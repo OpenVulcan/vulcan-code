@@ -28,6 +28,24 @@ fn client() -> ProviderExecutionClient {
 /// Activates an isolated runtime for the supplied discovered `model_ids`; returns its configuration too.
 /// 为传入的已发现 `model_ids` 激活隔离运行时，同时返回对应配置。
 fn open_design_runtime(model_ids: &[&str]) -> (PublicAiRuntime, PersistedAiConfiguration) {
+    open_design_runtime_with_discovery(
+        model_ids,
+        json!({"data": model_ids.iter().map(|id| json!({"id": id})).collect::<Vec<_>>()}),
+        &[
+            OPENAI_CHAT_PROFILE_ID,
+            OPENAI_RESPONSES_PROFILE_ID,
+            ANTHROPIC_MESSAGES_PROFILE_ID,
+        ],
+    )
+}
+
+/// Apply discovery metadata before freezing a single protocol's capabilities.
+/// 单协议测试在冻结能力前应用发现元数据。
+fn open_design_runtime_with_discovery(
+    model_ids: &[&str],
+    discovery: Value,
+    protocols: &[&str],
+) -> (PublicAiRuntime, PersistedAiConfiguration) {
     // Load the bundled manifest through the same registry as production startup.
     // 通过与生产启动相同的注册表加载内置清单。
     let runtime = PublicAiRuntime::unavailable().expect("isolated provider runtime");
@@ -46,22 +64,22 @@ fn open_design_runtime(model_ids: &[&str]) -> (PublicAiRuntime, PersistedAiConfi
     for model_id in model_ids {
         configuration.set_model_enabled("open-design", model_id, true);
     }
-    // Discovery contributes identities; the compiled manifest owns executable capabilities.
-    // 发现只提供身份，可执行能力由已编译清单持有。
-    let discovery = json!({
-        "data": model_ids.iter().map(|model_id| json!({"id": model_id})).collect::<Vec<_>>()
-    });
-    // Discovery offers every service route; the manifest rules then keep only each model's own protocol.
-    // 发现为每条服务线路提供变体，随后清单规则只保留各模型自身的协议。
-    let catalog = with_protocol_variants(
-        parse_openai_model_catalog("open-design-test", 1, &discovery.to_string())
-            .expect("synthetic discovery catalog"),
-        &[
-            OPENAI_CHAT_PROFILE_ID,
-            OPENAI_RESPONSES_PROFILE_ID,
-            ANTHROPIC_MESSAGES_PROFILE_ID,
-        ],
-    );
+    let mut discovered = parse_openai_model_catalog("open-design-test", 1, &discovery.to_string())
+        .expect("synthetic discovery catalog");
+    if let [protocol] = protocols {
+        let manifests = runtime.bundled_manifests.read().expect("bundled manifests");
+        crate::discovery::enrich_compatible_model_catalog_with_manifest(
+            "open-design",
+            "design-plan",
+            Some("api-key"),
+            protocol,
+            &mut discovered,
+            manifests
+                .manifest("open-design")
+                .expect("OpenDesign manifest"),
+        );
+    }
+    let catalog = with_protocol_variants(discovered, protocols);
     install_source_catalog(&runtime, catalog.clone());
     runtime
         .replace_catalog(catalog)
@@ -78,7 +96,11 @@ fn open_design_runtime(model_ids: &[&str]) -> (PublicAiRuntime, PersistedAiConfi
 fn open_design_projects_reasoning_without_affecting_other_models() {
     // One account must resolve an independent frozen projection for each model.
     // 同一账号必须为每个模型解析独立冻结的投影。
-    let (runtime, configuration) = open_design_runtime(&["deepseek-v4.1-flash", "mimo-v2.6-pro"]);
+    let (runtime, configuration) = open_design_runtime(&[
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash-1214",
+        "mimo-v2.6-pro",
+    ]);
     // Reuse the production encoder without dispatching any paid requests.
     // 复用生产编码器，不发送任何付费请求。
     let client = client();
@@ -86,6 +108,11 @@ fn open_design_projects_reasoning_without_affecting_other_models() {
     // 每个用例检查线路行为，不锁定模型目录内容快照。
     let cases = [
         ("deepseek-v4.1-flash", ReasoningEffort::High, Some("high")),
+        (
+            "deepseek-v4.1-flash-1214",
+            ReasoningEffort::Max,
+            Some("max"),
+        ),
         ("mimo-v2.6-pro", ReasoningEffort::None, Some("none")),
     ];
     for (model_id, effort, wire_effort) in cases {
@@ -132,6 +159,59 @@ fn open_design_projects_reasoning_without_affecting_other_models() {
     }
 }
 
+/// Only Flash 1214 expands the host default to its declared output budget.
+/// 仅 Flash 1214 将宿主默认值扩展到清单声明的输出预算。
+#[test]
+fn open_design_flash_1214_expands_only_the_host_default() {
+    let flash = "deepseek-v4.1-flash";
+    let target = "deepseek-v4.1-flash-1214";
+    let (runtime, configuration) = open_design_runtime_with_discovery(
+        &[flash, target],
+        json!({"data": [{"id": flash}, {"id": target, "max_completion_tokens": 32000, "metadata": {"output_budget": 32000}}]}),
+        &[OPENAI_CHAT_PROFILE_ID],
+    );
+    let client = client();
+    for (model_id, limit, expand) in [
+        (target, 32_000, true),
+        (target, 512, false),
+        (target, 64_000, false),
+        (flash, 32_000, false),
+    ] {
+        let selection = runtime
+            .resolve_connection_model_selection(
+                &configuration,
+                "open-design-test",
+                "open-design",
+                model_id,
+            )
+            .expect("OpenDesign model selection");
+        let mut request = minimal_request();
+        request.model_id = model_id.to_owned();
+        request.reasoning_effort = Some(ReasoningEffort::High);
+        request.output_token_limit = Some(limit);
+        let encoded = client
+            .encode_request(&selection.route, &request)
+            .expect("Chat request");
+        let expected = if expand {
+            let output = selection
+                .model
+                .capabilities
+                .output_limit
+                .expect("declared output limit");
+            assert!(output > limit);
+            output
+        } else {
+            limit
+        };
+        assert_eq!(
+            encoded.body["max_tokens"], expected,
+            "{model_id} at {limit}"
+        );
+        assert_eq!(encoded.body["reasoning_effort"], "high");
+        assert!(encoded.body.get("max_completion_tokens").is_none());
+    }
+}
+
 /// One routing case: model, requested effort, expected route profile and a check of the encoded body.
 /// 一个线路用例：模型、请求的思考档位、期望线路配置以及对已编码请求体的检查。
 type RouteCase = (&'static str, ReasoningEffort, &'static str, fn(&Value));
@@ -140,29 +220,39 @@ type RouteCase = (&'static str, ReasoningEffort, &'static str, fn(&Value));
 /// 检查 GPT 走 Responses、Claude 走 Messages 且各自使用自身思考形状；验证成功返回单元值。
 #[test]
 fn open_design_routes_gpt_to_responses_and_claude_to_messages() {
-    let (runtime, configuration) = open_design_runtime(&["gpt-6-luna", "claude-haiku-5.5"]);
     let client = client();
-    // Each case names the expected route and a check of the encoded effort projection.
-    // 每个用例给出期望线路以及对已编码思考投影的检查。
-    let cases: [RouteCase; 3] = [
+    let check_responses = |body: &Value| {
+        assert_eq!(body.pointer("/reasoning/effort"), Some(&json!("high")));
+        assert!(body.get("reasoning_effort").is_none());
+    };
+    let check_messages = |body: &Value| {
+        assert_eq!(body.pointer("/thinking/type"), Some(&json!("adaptive")));
+        assert_eq!(body.pointer("/output_config/effort"), Some(&json!("high")));
+    };
+    let cases: &[RouteCase] = &[
         (
             "gpt-6-luna",
             ReasoningEffort::High,
             OPENAI_RESPONSES_PROFILE_ID,
-            |body| {
-                assert_eq!(body.pointer("/reasoning/effort"), Some(&json!("high")));
-                assert!(body.get("reasoning_effort").is_none());
-            },
+            check_responses,
+        ),
+        (
+            "gpt-6.3-astra",
+            ReasoningEffort::High,
+            OPENAI_RESPONSES_PROFILE_ID,
+            check_responses,
         ),
         (
             "claude-haiku-5.5",
             ReasoningEffort::High,
             ANTHROPIC_MESSAGES_PROFILE_ID,
-            |body| {
-                assert_eq!(body.pointer("/thinking/type"), Some(&json!("adaptive")));
-                assert_eq!(body.pointer("/output_config/effort"), Some(&json!("high")));
-                assert!(body.get("reasoning_effort").is_none());
-            },
+            check_messages,
+        ),
+        (
+            "claude-opus-4.8",
+            ReasoningEffort::High,
+            ANTHROPIC_MESSAGES_PROFILE_ID,
+            check_messages,
         ),
         (
             "claude-haiku-5.5",
@@ -174,7 +264,11 @@ fn open_design_routes_gpt_to_responses_and_claude_to_messages() {
             },
         ),
     ];
-    for (model_id, effort, protocol, check) in cases {
+    let mut models: Vec<_> = cases.iter().map(|case| case.0).collect();
+    models.sort_unstable();
+    models.dedup();
+    let (runtime, configuration) = open_design_runtime(&models);
+    for &(model_id, effort, protocol, check) in cases {
         let selection = runtime
             .resolve_connection_model_selection(
                 &configuration,
@@ -187,6 +281,15 @@ fn open_design_routes_gpt_to_responses_and_claude_to_messages() {
             selection.route.protocol_route.protocol_profile_id, protocol,
             "{model_id}"
         );
+        if protocol == OPENAI_RESPONSES_PROFILE_ID {
+            assert!(
+                !selection
+                    .model
+                    .capabilities
+                    .input_resources
+                    .contains(&ResourceKind::Audio)
+            );
+        }
         let mut request = minimal_request();
         request.model_id = model_id.to_string();
         request.reasoning_effort = Some(effort);
@@ -206,6 +309,14 @@ fn open_design_encodes_declared_media_without_private_paths() {
     // 合成字节只检查序列化，真实网关验收另行记录。
     let cases = [
         (
+            "deepseek-v4.1-flash-1214",
+            ResourceKind::Image,
+            "image/png",
+            "image_url",
+            "/image_url/url",
+            json!("data:image/png;base64,aGVsbG8="),
+        ),
+        (
             "deepseek-v4.1-flash",
             ResourceKind::Image,
             "image/png",
@@ -220,6 +331,14 @@ fn open_design_encodes_declared_media_without_private_paths() {
             "image_url",
             "/image_url/url",
             json!("data:image/png;base64,aGVsbG8="),
+        ),
+        (
+            "gemini-3.8-flash",
+            ResourceKind::File,
+            "application/pdf",
+            "file",
+            "/file/file_data",
+            json!("data:application/pdf;base64,aGVsbG8="),
         ),
         (
             "gemini-4-carbon",

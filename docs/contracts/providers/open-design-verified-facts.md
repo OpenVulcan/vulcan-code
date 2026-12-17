@@ -348,3 +348,58 @@ Gemini 4 三款及 Muse Ember 在会话线路上声明图片、文件和音频�
 ## 2026-12-07 MiniMax M4 图片输入
 
 OpenDesign Go 的 `GET /v1/models` 仍将 `minimax-m4` 的 `architecture.input_modalities` 报为 `["text"]`。通过 `POST /v1/chat/completions` 的 `image_url` 内容块分别内联两张不同的 PNG，两次均返回 200，模型正确识别了两张图各自四个象限的颜色。清单按这条线路的实测结果继承核心模型的图片输入能力。证据修订为 `open-design.minimax-m4.2026-12-07`。
+
+## 2026-12-16 授权目录与官方客户端对照
+
+本次账号的普通目录和全量目录均返回 73 个 ID，其中 54 个输出文本、11 个输出图片、8 个输出视频。
+随包修订 15 补齐 17 个对话 ID，包括重新出现的 `glm-5.3-flashx`。两份目录都没有
+`hy4-preview`，查单条返回 404，移除该线路规则。保留原来的五个生图目标。实际可用范围仍由账号
+的普通目录决定。此次只对线上目录发起鉴权 GET，未调用付费模型。
+
+### 官方客户端如何使用目录
+
+核对 [OpenDesign 源码 a23b2a34d5](https://github.com/nexu-io/open-design/tree/a23b2a34d55db8ffc1159d877993c630c1f55f5f)
+及其 `pnpm-lock.yaml` 固定的 Windows x64 Vela 0.1.15。上游或锁定版本变化时重测。
+
+- `apps/daemon/src/runtimes/defs/amr.ts` 从 `vela model list --all --format json` 读取远端目录，
+  规范化身份、去重、过滤部分媒体前缀并排序。预置目录只负责初始展示。AMR 调用 `vela agent run`，
+  经 ACP 的 `session/set_model` 选模型。
+- 按官方 `e2e/lib/amr/vela-contract.ts` 的隔离方法，用本地 Link 服务返回同一份脱敏目录。
+  先核对 Vela 为 OpenCode 生成的配置，再用随包 OpenCode 把真实请求编码到本地接收端。
+  接收端在取到请求后主动终止，不验证线上推理结果。1214、GPT-6.3 Astra、Claude Opus 4.8
+  均走 Chat Completions。Vulcan 直连沿用 GPT 的 Responses、Claude 的 Messages 和其余模型的 Chat，
+  不改变旧会话的协议及推理回放格式。
+- Vela 开启自动压缩。53 个对话模型的 `limit.context`、`limit.output` 分别等于
+  `metadata.context_budget`、`metadata.output_budget`。仅修改模拟目录中 1214 的两个预算后，
+  生成值随之变化。MiniMax M3.1 Flash 未报预算，Vela 没有设置这两个字段。
+  Vulcan 直连保留 API 容量和独立的会话压缩窗口设置，不拿客户端预算覆盖 API 硬上限。
+
+| 模型 | API 目录上下文 | Vela 工作窗口 | 目录输出预算 |
+| --- | ---: | ---: | ---: |
+| deepseek-v4.1-flash-1214 | 1048000 | 232000 | 32000 |
+| deepseek-v4.1-flash | 1048000 | 328000 | 128000 |
+| gpt-6.3-astra | 1050000 | 304000 | 32000 |
+| muse-ember-1.1 | 1048000 | 328000 | 128000 |
+
+[1214 模型页](https://go.open-design.ai/models/deepseek-v4-1-flash-1214/)列出原生上限 1048576 / 393216。
+本线路的上下文按鉴权目录的 1048000 声明。思考强度取[原厂独立档位](https://api-docs.deepseek.com/guides/thinking_mode/)
+与网关已列档位的交集 low、high、max。未把网关的 medium 作为独立强度，也未据原厂开关推断网关支持 none。
+
+2026-12-17 对 1214 使用 high 档实测，流式 Chat 请求的 `max_tokens` 分别取 64000 和 128000，
+均返回 HTTP 200、正文、用量和 `stop`。短回复验证了参数可用，实际单次生成超过 32000 仍待验证。
+Vulcan 将此模型的输出预算设为 128000，并只在此模型上把宿主传入的 32000 映射为 128000。
+请求投影只能看到数值，显式传入相同的 32000 也会映射，其他数值保持原样。
+
+### 多模态边界
+
+- `apps/daemon/src/media/amr-image-staging.ts` 暂存图片，
+  `apps/daemon/src/agent-protocol/acp/session-params.ts` 把附件转成 `resource_link`。
+  Vela 的图片配置开启自动缩放，宽高各至多 512，单图 Base64 上限 1 MiB，历史合计 3 MiB。
+  Windows 本地模拟中，1214 的相对 PNG 路径生成 `image_url`，带盘符的绝对路径成为文本。
+  这是该输入形态的观察结果，不能据此推断所有上传路径的行为。
+- 54 个对话模型中 Vela 声明 47 个支持图片、13 个支持音频、18 个支持视频，未将通用
+  `file` 映射到原生模态。相对路径测试中 Muse Ember 1.1、Gemini 3.8 Flash、GPT-6.3 Astra
+  的图片作为图片块发送，WAV、MP4 和 PDF 测试路径作为文本传递。此测试只验证编码形状。
+- Vulcan 保留 MiniMax M4 直接传图的实测能力。Gemini 3.8 Flash 按 API 目录补文件输入。
+  GPT-6.3 Astra 的 Responses 线路仅投影图片、文件，不开放无编码器的音频。
+  视频沿用前述真实线路验证门槛。此次未调整图片缩放策略或收费标准。
