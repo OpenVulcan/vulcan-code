@@ -944,3 +944,75 @@ fn system_manifest_binding_without_variant_is_model_level_blocked() {
         "unexpected fail-closed error: {error}"
     );
 }
+
+/// Encode the selected budget through each real protocol and its ordered manifest mappings.
+/// 通过真实协议和有序清单映射编码选定的输出预算。
+#[test]
+fn final_output_budget_survives_manifest_projection() {
+    use crate::execution::test_support::{bundled_manifest_route, minimal_request};
+    use vulcan_ai_contract::ReasoningEffort;
+    let manifests = crate::provider_manifest::load_bundled_resolved_manifests();
+    let client = crate::execution::ProviderExecutionClient::new(
+        reqwest::Client::new(),
+        Arc::new(vulcan_llm_core::ProtocolRegistry::first_batch().unwrap()),
+    );
+    for (provider, entry, model, path) in [
+        (
+            "opencode-go",
+            "go-api",
+            "deepseek-v4.1-flash",
+            "/max_tokens",
+        ),
+        (
+            "open-design",
+            "design-plan",
+            "claude-haiku-5.5",
+            "/max_tokens",
+        ),
+        (
+            "open-design",
+            "design-plan",
+            "gpt-6.3-astra",
+            "/max_output_tokens",
+        ),
+        ("opencode-go", "go-api", "qwen3.7-plus", "/max_tokens"),
+        (
+            "apikeyfan",
+            "api",
+            "gemini-3.6-flash",
+            "/generationConfig/maxOutputTokens",
+        ),
+    ] {
+        let manifest = manifests.get(provider).unwrap();
+        let rule = manifest
+            .rule_for_model(entry, Some("api-key"), model)
+            .expect("selected test route may have changed in the upstream catalog");
+        let protocol = rule.selected_protocol.as_deref().unwrap();
+        let mut route = bundled_manifest_route(provider, entry, protocol);
+        route.request_projection_profiles =
+            crate::runtime::selection::profiles::resolve_request_projection_chain(
+                manifest,
+                entry,
+                Some("api-key"),
+                model,
+                Vec::new(),
+            )
+            .unwrap();
+        let maximum = rule.capabilities.as_ref().unwrap().output_limit.unwrap();
+        for limit in [maximum, 32_000] {
+            let mut request = minimal_request();
+            request.model_id = model.into();
+            request.output_token_limit = Some(limit);
+            request.reasoning_effort = Some(ReasoningEffort::High);
+            let encoded = client.encode_request(&route, &request).unwrap();
+            assert_eq!(
+                encoded
+                    .body
+                    .pointer(path)
+                    .and_then(serde_json::Value::as_u64),
+                Some(limit),
+                "{model} {protocol}"
+            );
+        }
+    }
+}

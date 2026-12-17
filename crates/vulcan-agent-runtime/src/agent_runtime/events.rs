@@ -103,6 +103,24 @@ pub struct ProviderRequestPreparationCandidate {
 }
 
 impl ProviderRequestPreparationCandidate {
+    /// Fit generation to the actual model window after accounting for this request.
+    /// 按本次请求的输入记账结果和模型真实窗口收窄生成预算。
+    fn fit_output_to_context(
+        request: &mut AiExecutionRequest,
+        budget: &ContextBudgetSnapshot,
+    ) -> Result<(), String> {
+        if let (Some(limit), Some(window)) = (request.output_token_limit, budget.context_limit) {
+            let available = window.saturating_sub(budget.active_context_tokens);
+            if available == 0 {
+                return Err(String::from(
+                    "No output tokens remain in the selected model context window.",
+                ));
+            }
+            request.output_token_limit = Some(limit.min(available as u64));
+        }
+        Ok(())
+    }
+
     /// Avoid a second compaction before dispatch. Only this candidate's guard changes, so the next
     /// tool follow-up checks the line again even when the provider did not report usage.
     /// 避免分派前重复压缩。仅调整本候选的守卫，即使没有用量回报，下次工具回传也会重新检查。
@@ -135,6 +153,7 @@ impl ProviderRequestPreparationCandidate {
         })?;
         let decision =
             guard.build_v1_budget_decision(&self.request_snapshot, projection, anchor)?;
+        Self::fit_output_to_context(&mut self.exact_request, &decision.context_budget)?;
         self.context_budget = Some(decision.context_budget.clone());
         Ok(decision)
     }
@@ -169,6 +188,9 @@ impl ProviderRequestPreparationCandidate {
             &mut self.exact_request.messages,
             self.media_context.as_ref(),
         )?;
+        if let Some(budget) = &self.context_budget {
+            Self::fit_output_to_context(&mut self.exact_request, budget)?;
+        }
         Ok(PreparedPhysicalApi::ExcludedNonSession {
             exact_request: self.exact_request,
             controller_config: self.controller_config,

@@ -159,10 +159,10 @@ fn open_design_projects_reasoning_without_affecting_other_models() {
     }
 }
 
-/// Only Flash 1214 expands the host default to its declared output budget.
-/// 仅 Flash 1214 将宿主默认值扩展到清单声明的输出预算。
+/// A final budget of 32000 can be a real context remainder, even on a route with a legacy default.
+/// 即使线路有旧默认值映射，最终预算 32000 也可能是真实剩余空间。
 #[test]
-fn open_design_flash_1214_expands_only_the_host_default() {
+fn open_design_flash_1214_preserves_final_output_budget() {
     let flash = "deepseek-v4.1-flash";
     let target = "deepseek-v4.1-flash-1214";
     let (runtime, configuration) = open_design_runtime_with_discovery(
@@ -171,12 +171,7 @@ fn open_design_flash_1214_expands_only_the_host_default() {
         &[OPENAI_CHAT_PROFILE_ID],
     );
     let client = client();
-    for (model_id, limit, expand) in [
-        (target, 32_000, true),
-        (target, 512, false),
-        (target, 64_000, false),
-        (flash, 32_000, false),
-    ] {
+    for model_id in [target, flash] {
         let selection = runtime
             .resolve_connection_model_selection(
                 &configuration,
@@ -185,30 +180,23 @@ fn open_design_flash_1214_expands_only_the_host_default() {
                 model_id,
             )
             .expect("OpenDesign model selection");
-        let mut request = minimal_request();
-        request.model_id = model_id.to_owned();
-        request.reasoning_effort = Some(ReasoningEffort::High);
-        request.output_token_limit = Some(limit);
-        let encoded = client
-            .encode_request(&selection.route, &request)
-            .expect("Chat request");
-        let expected = if expand {
-            let output = selection
-                .model
-                .capabilities
-                .output_limit
-                .expect("declared output limit");
-            assert!(output > limit);
-            output
-        } else {
-            limit
-        };
-        assert_eq!(
-            encoded.body["max_tokens"], expected,
-            "{model_id} at {limit}"
-        );
-        assert_eq!(encoded.body["reasoning_effort"], "high");
-        assert!(encoded.body.get("max_completion_tokens").is_none());
+        let maximum = selection
+            .model
+            .capabilities
+            .output_limit
+            .expect("model output limit");
+        for limit in [maximum, 32_000, 512] {
+            let mut request = minimal_request();
+            request.model_id = model_id.to_owned();
+            request.reasoning_effort = Some(ReasoningEffort::High);
+            request.output_token_limit = Some(limit);
+            let encoded = client
+                .encode_request(&selection.route, &request)
+                .expect("Chat request");
+            assert_eq!(encoded.body["max_tokens"], limit, "{model_id} at {limit}");
+            assert_eq!(encoded.body["reasoning_effort"], "high");
+            assert!(encoded.body.get("max_completion_tokens").is_none());
+        }
     }
 }
 
@@ -297,6 +285,16 @@ fn open_design_routes_gpt_to_responses_and_claude_to_messages() {
             .encode_request(&selection.route, &request)
             .unwrap_or_else(|error| panic!("{model_id}: {error:?}"));
         assert_eq!(encoded.body["model"], model_id);
+        let output_field = if protocol == OPENAI_RESPONSES_PROFILE_ID {
+            "max_output_tokens"
+        } else {
+            "max_tokens"
+        };
+        assert_eq!(
+            encoded.body[output_field].as_u64(),
+            request.output_token_limit,
+            "{model_id}"
+        );
         check(&encoded.body);
     }
 }

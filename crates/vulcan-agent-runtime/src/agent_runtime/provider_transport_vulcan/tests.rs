@@ -7,21 +7,13 @@ use crate::agent_runtime::provider_runtime_context::{
 };
 use serde_json::Value;
 
-/// Verifies a catalog maximum does not become the default request output budget.
-/// 验证目录最大值不会变成默认请求输出预算。
+/// Declared limits on either side of the fallback survive route selection.
+/// 高于或低于默认值的声明上限均在路线选择后保留。
 #[test]
-fn public_output_limit_uses_default_below_catalog_maximum() {
-    assert_eq!(
-        resolved_public_output_token_limit(Some(393_216)),
-        DEFAULT_PUBLIC_OUTPUT_TOKEN_LIMIT
-    );
-}
-
-/// Verifies a model maximum below the default caps the request budget.
-/// 验证低于默认值的模型最大值会为请求预算封顶。
-#[test]
-fn public_output_limit_is_capped_by_model_maximum() {
-    assert_eq!(resolved_public_output_token_limit(Some(16_000)), 16_000);
+fn public_output_limit_prefers_model_maximum() {
+    for limit in [16_000, 128_000, 384_000] {
+        assert_eq!(resolved_public_output_token_limit(Some(limit)), limit);
+    }
     assert_eq!(
         resolved_public_output_token_limit(None),
         DEFAULT_PUBLIC_OUTPUT_TOKEN_LIMIT

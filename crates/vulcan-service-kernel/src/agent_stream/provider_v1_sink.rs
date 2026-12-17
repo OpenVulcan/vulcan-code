@@ -1800,15 +1800,14 @@ fn rebuild_provider_transport_candidate_with_compaction(
         request_headers: candidate.request_snapshot.request_headers.clone(),
         continuation,
     };
-    let request_bytes =
-        serde_json::to_vec(&candidate.exact_request).map_err(provider_projection_runtime_error)?;
-    let fingerprint_sha256 = sha256_hex(&request_bytes);
-    let projection = ProviderProjectionProof {
+    // Budget matching uses the source frontier. Seal the exact body only after fitting output.
+    // 预算匹配使用来源边界，输出预算收敛后才为最终请求体计算指纹。
+    let mut projection = ProviderProjectionProof {
         segment_generation: snapshot.segment_generation,
         document_revision: snapshot.document_revision,
         retained_from_seq: snapshot.retained_from_seq,
         through_seq: snapshot.through_seq,
-        fingerprint_sha256,
+        fingerprint_sha256: String::new(),
     };
     let budget_decision = candidate
         .finalize_v1_request_budget(&projection, snapshot.provider_usage_budget_anchor.as_ref())
@@ -1823,6 +1822,9 @@ fn rebuild_provider_transport_candidate_with_compaction(
             ),
         ));
     }
+    projection.fingerprint_sha256 = sha256_hex(
+        &serde_json::to_vec(&candidate.exact_request).map_err(provider_projection_runtime_error)?,
+    );
     Ok(SessionPreparedPhysicalRequest {
         user_prompt_media: prepared_media.bindings,
         transport: candidate,

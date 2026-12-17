@@ -482,3 +482,75 @@ fn agent_compaction_checks_each_business_request_and_preserves_hard_limit() {
         );
     }
 }
+
+/// Re-evaluate the actual allowance at each permit, including after compaction and without auto mode.
+/// 每次准入重新计算可用输出，包括压缩后以及未开启自动压缩时。
+#[test]
+fn output_budget_tracks_the_final_input_without_shrinking_the_hard_window() {
+    use crate::agent_runtime::provider_stream::ProviderStreamDelta;
+    use crate::agent_runtime::provider_transport_vulcan::resolved_public_output_token_limit;
+    use crate::agent_runtime::runtime_stream_delta::test_request_prepared_delta;
+    let request = request_snapshot(Vec::new());
+    let projection = v1_projection(4);
+    let ProviderStreamDelta::RequestPrepared { mut candidate, .. } =
+        test_request_prepared_delta(request.clone())
+    else {
+        panic!("expected a request candidate");
+    };
+    let mut guard = compaction_guard(vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID, 900_000, true);
+    guard.capabilities.output_limit = Some(384_000);
+    candidate.exact_request.output_token_limit = Some(resolved_public_output_token_limit(
+        guard.capabilities.output_limit,
+    ));
+    candidate.request_budget_guard = Some(guard);
+    for (input, output, compact) in [
+        (236_425, 384_000, false),
+        (615_999, 384_000, false),
+        (616_000, 384_000, true),
+        (968_000, 32_000, true),
+        (999_999, 1, true),
+    ] {
+        let anchor = v1_budget_anchor(&request, projection.clone(), input);
+        let mut next = candidate.clone();
+        let decision = next
+            .finalize_v1_request_budget(&projection, Some(&anchor))
+            .unwrap();
+        assert_eq!(decision.host_compaction_required, compact);
+        assert_eq!(
+            decision.context_budget.provider_request_hard_limit,
+            Some(1_000_000)
+        );
+        assert_eq!(next.exact_request.output_token_limit, Some(output));
+        next.mark_compaction_attempted();
+        assert!(
+            !next
+                .finalize_v1_request_budget(&projection, Some(&anchor))
+                .unwrap()
+                .host_compaction_required
+        );
+        assert_eq!(next.exact_request.output_token_limit, Some(output));
+    }
+    let mut disabled = candidate.clone();
+    disabled
+        .request_budget_guard
+        .as_mut()
+        .unwrap()
+        .context_compaction_policy
+        .as_mut()
+        .unwrap()
+        .auto = false;
+    let anchor = v1_budget_anchor(&request, projection.clone(), 800_000);
+    assert!(
+        !disabled
+            .finalize_v1_request_budget(&projection, Some(&anchor))
+            .unwrap()
+            .host_compaction_required
+    );
+    assert_eq!(disabled.exact_request.output_token_limit, Some(200_000));
+    let hard = v1_budget_anchor(&request, projection.clone(), 1_000_000);
+    assert!(
+        candidate
+            .finalize_v1_request_budget(&projection, Some(&hard))
+            .is_err()
+    );
+}

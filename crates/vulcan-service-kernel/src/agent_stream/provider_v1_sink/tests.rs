@@ -674,7 +674,7 @@ fn provider_transport_rebuild_replaces_pre_gate_conversation() {
             reasoning_output: Default::default(),
             model_parameters: BTreeMap::new(),
             resources: Vec::new(),
-            output_token_limit: None,
+            output_token_limit: Some(128_000),
         },
         controller_config: vulcan_core::types::ControllerConfig {
             provider_id: facts.request.provider.clone(),
@@ -729,7 +729,11 @@ fn provider_transport_rebuild_replaces_pre_gate_conversation() {
             facts.request.model.clone(),
             "test-profile",
             "sha256:test-route",
-            ModelCapabilities::default(),
+            ModelCapabilities {
+                context_limit: Some(128_000),
+                output_limit: Some(128_000),
+                ..Default::default()
+            },
             ProviderRuntimeReasoningResolution::default(),
             None,
             None,
@@ -996,7 +1000,17 @@ fn provider_transport_rebuild_replaces_pre_gate_conversation() {
         u64::try_from(rebuilt.transport.request_snapshot.history.len())
             .expect("fixture history count fits u64")
     );
-    assert_eq!(rebuilt.projection.fingerprint_sha256.len(), 64);
+    // The proof must cover the fitted output, not the larger candidate from before V1 reconstruction.
+    // 指纹覆盖最终收窄的输出，而非 V1 重建前的较大候选值。
+    let budget = rebuilt.transport.context_budget.as_ref().unwrap();
+    assert_eq!(
+        rebuilt.transport.exact_request.output_token_limit,
+        Some((128_000 - budget.active_context_tokens) as u64)
+    );
+    assert_eq!(
+        rebuilt.projection.fingerprint_sha256,
+        sha256_hex(&serde_json::to_vec(&rebuilt.transport.exact_request).unwrap())
+    );
     assert_eq!(rebuilt.projection.document_revision, 7);
 }
 

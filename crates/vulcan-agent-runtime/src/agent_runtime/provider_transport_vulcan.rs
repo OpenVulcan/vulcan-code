@@ -46,23 +46,14 @@ pub(crate) const OAUTH_CREDENTIAL_REFRESHED_SUBCATEGORY: &str = "oauth_credentia
 /// 成功终态既无回答也无工具调用时使用的结构化子类别。
 pub(crate) const NO_ANSWER_COMPLETION_SUBCATEGORY: &str = "no_answer_completion";
 
-/// Resolves the requested output budget while treating the effective model output limit as an upper bound.
-/// 在将有效模型输出限制视为上限的前提下解析请求输出预算。
-///
-/// # Parameters
-/// 参数
-/// `model_limit` is the effective model maximum after direct model settings were applied.
-/// `model_limit` 是应用直接模型设置后的有效模型最大值。
-///
-/// # Returns
-/// 返回值
-/// The default request budget capped by the model maximum when present.
-/// 返回默认请求预算；存在模型最大值时以其封顶。
+/// Use the effective model maximum after route selection and direct model settings.
+/// 使用路线选择与模型设置生效后的输出上限。
+/// Only models without a published maximum need the host default.
+/// 仅未声明上限的模型使用宿主默认值。
 pub fn resolved_public_output_token_limit(model_limit: Option<u64>) -> u64 {
-    model_limit
-        .map(|maximum| DEFAULT_PUBLIC_OUTPUT_TOKEN_LIMIT.min(maximum))
-        .unwrap_or(DEFAULT_PUBLIC_OUTPUT_TOKEN_LIMIT)
+    model_limit.unwrap_or(DEFAULT_PUBLIC_OUTPUT_TOKEN_LIMIT)
 }
+
 /// Executes one public-contract provider run through the existing host controller.
 /// 通过现有宿主控制器执行一次公共契约 Provider 运行。
 ///

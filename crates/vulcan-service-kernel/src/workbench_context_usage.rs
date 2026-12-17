@@ -556,33 +556,18 @@ pub(crate) fn historical_context_budget_snapshot_from_runtime_state(
     let window_policy = runtime_state
         .active_context_window_policy
         .unwrap_or_default();
-    let planning_context_limit = compression_window_limit.or(context_limit);
-    let effective_context_window = planning_context_limit.map(|limit| {
-        limit
-            .saturating_mul(usize::from(window_policy.effective_context_window_percent))
-            .saturating_div(100)
-    });
-    // Historical reconstruction preserves the real model limit for Provider admission; the
-    // configured percentage remains scoped to the planning window above.
-    // 历史重建为 Provider 准入保留模型真实上限；配置百分比仍只作用于上方规划窗口。
     let provider_request_hard_limit = context_limit;
-    let auto_compact_limit = context_limit.map(|raw_window| {
-        // compressionWindow is session-scoped while rawWindow remains the effective hard model window.
-        // compressionWindow 只作用于会话压缩，而 rawWindow 仍是模型有效硬窗口。
-        let compression_window = compression_window_limit.unwrap_or(raw_window);
-        let percentage_limit = compression_window
-            .saturating_mul(usize::from(window_policy.auto_compact_percent))
-            .saturating_div(100)
-            .max(1);
-        let compact_line = window_policy
-            .auto_compact_token_limit
-            .and_then(|limit| usize::try_from(limit).ok())
-            .map(|limit| limit.min(percentage_limit))
-            .unwrap_or(percentage_limit);
-        compact_line
-            .saturating_add(window_policy.fallback_buffer_tokens)
-            .min(effective_context_window.unwrap_or(raw_window))
-    });
+    let output_limit = model_capabilities
+        .and_then(|capabilities| capabilities.output_limit)
+        .and_then(|limit| usize::try_from(limit).ok());
+    let (effective_context_window, auto_compact_limit) =
+        vulcan_context::budget::context_planning_limits(
+            context_limit,
+            context_limit,
+            output_limit,
+            compression_window_limit,
+            window_policy,
+        );
     let input_tokens = vulcan_context::observed_input_tokens_from_usage(Some(&observed_usage))
         .or(observed_usage.total_tokens)
         .unwrap_or_default();

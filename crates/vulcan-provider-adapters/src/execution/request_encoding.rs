@@ -471,6 +471,25 @@ pub(super) fn project_provider_request(
     if crate::is_openai_chatgpt_plan(&route.connection.provider_id, &route.entry.id) {
         project_chatgpt_plan_request(&mut encoded)?;
     }
+    // Legacy profiles may expand a default or set a fixed limit. They must never increase
+    // a caller's final budget or add an unsupported field to a subscription protocol.
+    // 旧映射可能放大默认值或写入固定值，不得突破调用方最终预算，也不为订阅协议补字段。
+    if let Some(limit) = request.output_token_limit {
+        for path in [
+            "/max_tokens",
+            "/max_completion_tokens",
+            "/max_output_tokens",
+            "/generationConfig/maxOutputTokens",
+            "/generation_config/max_output_tokens",
+            "/request/generationConfig/maxOutputTokens",
+        ] {
+            if let Some(value) = encoded.body.pointer_mut(path)
+                && value.as_u64().is_some_and(|wire| wire > limit)
+            {
+                *value = Value::from(limit);
+            }
+        }
+    }
     validate_structured_output_projection(route, request, &encoded)?;
     // Provider mappings cannot reintroduce internal media or broaden the selected protocol family.
     // 供应商映射不能重新引入内部媒体或扩大选中协议族的能力。

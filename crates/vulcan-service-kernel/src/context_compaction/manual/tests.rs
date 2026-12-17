@@ -150,7 +150,25 @@ async fn verify_manual_compaction_replacement(borrowed: bool) {
             1,
             "manual compaction must reach the replacement transport"
         );
-        assert_eq!(requests[0]["model"], "deepseek-v4.1-flash");
+        let body = requests.first().unwrap();
+        assert_eq!(body["model"], "deepseek-v4.1-flash");
+        // Compare the received HTTP payload to the selected route, including after a model switch.
+        // 模型切换后，按选中路线的上限核对接收到的 HTTP 请求体。
+        let runtime = &bridge.public_ai_runtime;
+        let selected = runtime
+            .resolve_connection_model_selection(
+                &runtime.configuration_snapshot().unwrap(),
+                "replacement-account",
+                "opencode-go",
+                body["model"].as_str().unwrap(),
+            )
+            .unwrap();
+        let maximum = selected
+            .model
+            .capabilities
+            .output_limit
+            .expect("the replacement test model must declare a maximum");
+        assert_eq!(body["max_tokens"].as_u64(), Some(maximum));
     }
     assert!(
         bridge

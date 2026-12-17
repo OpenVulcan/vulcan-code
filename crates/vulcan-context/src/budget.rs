@@ -159,6 +159,62 @@ pub struct RequestContextBudgetSnapshotOptions {
     pub compaction_policy: Option<ContextCompactionPolicy>,
 }
 
+/// Compute the planning window and automatic line for both live and restored sessions.
+/// 为实时及恢复的会话计算规划窗口和自动压缩线。
+/// The input limit controls admission independently of the output reservation.
+/// 输入准入上限独立于输出预留。
+pub fn context_planning_limits(
+    context_limit: Option<usize>,
+    raw_context_limit: Option<usize>,
+    output_limit: Option<usize>,
+    compression_window_limit: Option<usize>,
+    window_policy: crate::ContextWindowPolicy,
+) -> (Option<usize>, Option<usize>) {
+    let planning_context_limit = compression_window_limit.or(raw_context_limit);
+    let effective_context_window = planning_context_limit.map(|limit| {
+        let percentage = usize::from(window_policy.effective_context_window_percent);
+        let planned = limit.saturating_mul(percentage).saturating_div(100).max(1);
+        // Reserve against the real window once, never against a smaller session node.
+        // Some models allow the entire window as output. Keep at least half for input
+        // in planning only; dispatch can still use every remaining token.
+        // 只从真实窗口预留一次，不再从较小的会话节点扣除。部分模型允许输出占满窗口，
+        // 规划时至少留一半给输入，实际发送仍可使用全部剩余空间。
+        match (context_limit, output_limit) {
+            (Some(window), Some(output)) => {
+                planned.min(window.saturating_sub(output.min(window / 2)))
+            }
+            _ => planned,
+        }
+    });
+    let percentage_limit =
+        compression_window_limit
+            .or(raw_context_limit)
+            .map(|compression_window| {
+                compression_window
+                    .saturating_mul(usize::from(window_policy.auto_compact_percent))
+                    .saturating_div(100)
+                    .max(1)
+            });
+    let explicit_limit = window_policy
+        .auto_compact_token_limit
+        .and_then(|limit| usize::try_from(limit).ok());
+    let compact_line = match (percentage_limit, explicit_limit) {
+        (Some(percentage), Some(explicit)) => Some(percentage.min(explicit)),
+        (Some(percentage), None) => Some(percentage),
+        (None, Some(explicit)) => Some(explicit),
+        (None, None) => None,
+    };
+    let auto_compact_limit = compact_line.map(|line| {
+        let buffered_line = line.saturating_add(window_policy.fallback_buffer_tokens);
+        if let Some(hard_window) = effective_context_window {
+            buffered_line.min(hard_window)
+        } else {
+            buffered_line
+        }
+    });
+    (effective_context_window, auto_compact_limit)
+}
+
 /// Builds one exact request-facing budget snapshot from the final provider request snapshot.
 /// 根据最终 Provider 请求快照构建一份精确面向请求的预算快照。
 pub fn build_request_context_budget_snapshot(
@@ -239,41 +295,14 @@ pub fn build_request_context_budget_snapshot_with_options(
         prefill_input_tokens,
     );
     let raw_context_limit = capabilities.effective_input_limit();
-    let planning_context_limit = compression_window_limit.or(raw_context_limit);
-    let effective_context_window = planning_context_limit.map(|limit| {
-        let percentage = usize::from(window_policy.effective_context_window_percent);
-        limit.saturating_mul(percentage).saturating_div(100).max(1)
-    });
-    // Provider admission uses the model's real input limit. Availability percentages and the
-    // selected session node belong only to planning and automatic compaction.
-    // Provider 准入使用模型真实输入上限；可用百分比与所选会话节点仅属于规划和自动压缩。
     let provider_request_hard_limit = raw_context_limit;
-    let percentage_limit =
-        compression_window_limit
-            .or(raw_context_limit)
-            .map(|compression_window| {
-                compression_window
-                    .saturating_mul(usize::from(window_policy.auto_compact_percent))
-                    .saturating_div(100)
-                    .max(1)
-            });
-    let explicit_limit = window_policy
-        .auto_compact_token_limit
-        .and_then(|limit| usize::try_from(limit).ok());
-    let compact_line = match (percentage_limit, explicit_limit) {
-        (Some(percentage), Some(explicit)) => Some(percentage.min(explicit)),
-        (Some(percentage), None) => Some(percentage),
-        (None, Some(explicit)) => Some(explicit),
-        (None, None) => None,
-    };
-    let auto_compact_limit = compact_line.map(|line| {
-        let buffered_line = line.saturating_add(window_policy.fallback_buffer_tokens);
-        if let Some(hard_window) = effective_context_window {
-            buffered_line.min(hard_window)
-        } else {
-            buffered_line
-        }
-    });
+    let (effective_context_window, auto_compact_limit) = context_planning_limits(
+        capabilities.context_limit,
+        raw_context_limit,
+        capabilities.output_limit,
+        compression_window_limit,
+        window_policy,
+    );
     let usage_ratio = effective_context_window
         .map(|limit| active_context_tokens as f32 / limit.max(1) as f32)
         .unwrap_or(0.0);
@@ -684,6 +713,29 @@ mod tests {
         assert_eq!(budget.auto_compact_limit, Some(244_800));
         assert!(budget.should_compact());
         assert!(budget.active_context_tokens < budget.provider_request_hard_limit.unwrap());
+    }
+
+    /// Reserve only once, including when output could otherwise consume the entire window.
+    /// 输出即使可占满上下文也只预留一次，且必须给输入留下空间。
+    #[test]
+    fn output_reserve_caps_planning_without_double_charging_smaller_nodes() {
+        for (output, node, expected) in [
+            (384_000, None, (616_000, 616_000)),
+            (384_000, Some(272_000), (258_400, 244_800)),
+            (1_000_000, None, (500_000, 500_000)),
+            (32_000, None, (950_000, 900_000)),
+        ] {
+            assert_eq!(
+                context_planning_limits(
+                    Some(1_000_000),
+                    Some(1_000_000),
+                    Some(output),
+                    node,
+                    Default::default()
+                ),
+                (Some(expected.0), Some(expected.1))
+            );
+        }
     }
 
     /// Verifies a smaller selected model exposes its own hard admission line before compaction.
