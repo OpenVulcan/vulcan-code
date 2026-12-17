@@ -426,18 +426,10 @@ impl ProviderRequestBudgetGuard {
         }
     }
 
-    /// Arms final and follow-up checks for an eligible host turn whose precheck began below the line.
-    /// 为预检低于压缩线且支持宿主压缩的回合启用最终及后续请求检查。
-    ///
-    /// A turn that began at or above the line already had its compaction chance, so arming it
-    /// would only restart compaction that cannot get under the line.
-    /// 起始时已在压缩线及以上的回合已经有过压缩机会；启用只会重复无法降到线下的压缩。
-    /// `turn_began_below_line` excludes auxiliary/dedicated runs and already attempted over-line requests.
-    /// `turn_began_below_line` 排除辅助、专职执行及已尝试压缩但仍超线的请求。
-    /// Returns the same frozen guard with its host-compaction admission policy set.
-    /// 返回已设置宿主压缩准入策略的同一冻结守卫。
-    pub fn with_turn_compaction_line(mut self, turn_began_below_line: bool) -> Self {
-        self.turn_compaction_line_armed = turn_began_below_line;
+    /// Enables soft-limit checks for resumable business requests without changing the hard limit.
+    /// 为可续跑业务请求开启软阈值检查，不改变硬上限。
+    pub fn with_turn_compaction_line(mut self, enabled: bool) -> Self {
+        self.turn_compaction_line_armed = enabled;
         self
     }
 
@@ -1306,7 +1298,7 @@ mod tests {
         unarmed.observe_turn_response(&response(1_000));
         unarmed
             .validate_turn_compaction_line(&request)
-            .expect("a turn that began above the line is never restarted by it");
+            .expect("auxiliary requests must not trigger recursive compaction");
     }
 
     /// Verifies disabling automatic compaction never disables the hard-window dispatch gate.

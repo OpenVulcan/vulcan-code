@@ -400,3 +400,85 @@ fn thinking_floor_and_missing_input_do_not_guess_cache_or_totals() {
         }
     }
 }
+
+/// Check agent work after reopening and on each subsequent API, including estimates without usage.
+/// 验证代理工作在重开后及后续每次 API 的预算检查，包含没有实测用量时的估算。
+#[test]
+fn agent_compaction_checks_each_business_request_and_preserves_hard_limit() {
+    use crate::agent_runtime::ExecutionPromptPurpose::*;
+    let request = request_snapshot(Vec::new());
+    let projection = v1_projection(4);
+    use crate::agent_runtime::provider_stream::ProviderStreamDelta;
+    use crate::agent_runtime::runtime_stream_delta::test_request_prepared_delta;
+    let ProviderStreamDelta::RequestPrepared { candidate, .. } =
+        test_request_prepared_delta(request.clone())
+    else {
+        panic!("expected a request candidate");
+    };
+    let hard = v1_budget_anchor(&request, projection.clone(), 1_000_000);
+    for purpose in [
+        UserTurn,
+        AgentTask,
+        ExecutionRetry,
+        ShellJobContinuation,
+        QuestionExecution,
+        ContextCompaction,
+        ContextCompactionCachePreserving,
+        GitCommitSummary,
+    ] {
+        let guard = compaction_guard(
+            vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID,
+            335700,
+            purpose.supports_host_auto_compaction(),
+        );
+        let business = matches!(
+            purpose,
+            UserTurn | AgentTask | ExecutionRetry | ShellJobContinuation
+        );
+        let mut original = candidate.clone();
+        original.request_budget_guard = Some(guard);
+        for tokens in [319113, 381058, 662007] {
+            let anchor = v1_budget_anchor(&request, projection.clone(), tokens);
+            let mut next = original.clone();
+            let decision = next
+                .finalize_v1_request_budget(&projection, Some(&anchor))
+                .unwrap();
+            assert_eq!(
+                decision.host_compaction_required,
+                business && tokens >= 335700,
+                "{purpose:?}"
+            );
+            if decision.host_compaction_required {
+                let mut resumed = original.clone();
+                resumed.mark_compaction_attempted();
+                let decision = resumed
+                    .finalize_v1_request_budget(&projection, Some(&anchor))
+                    .unwrap();
+                assert!(!decision.host_compaction_required);
+                assert!(decision.context_budget.should_compact());
+                assert!(
+                    resumed
+                        .finalize_v1_request_budget(&projection, Some(&hard))
+                        .is_err()
+                );
+            }
+        }
+        // A tool result can grow past the line even when the preceding response omitted usage.
+        // 即使上次响应未返回用量，工具结果也可能将请求推过压缩线。
+        original.request_snapshot.history.push(ConversationMessage {
+            id: "large-result".into(),
+            payload: ConversationPayload::ToolResult {
+                tool_call_id: Some("call".into()),
+                is_error: false,
+                text: "x".repeat(1_500_000),
+            },
+        });
+        assert_eq!(
+            original
+                .finalize_v1_request_budget(&projection, None)
+                .unwrap()
+                .host_compaction_required,
+            business
+        );
+    }
+}

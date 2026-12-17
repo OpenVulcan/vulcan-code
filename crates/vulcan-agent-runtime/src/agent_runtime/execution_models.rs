@@ -607,15 +607,12 @@ impl ExecutionPromptPurpose {
         )
     }
 
-    /// Returns whether the host may compact this main-conversation execution and resume it.
-    /// 返回宿主是否可以压缩该主会话执行并继续执行。
-    /// Retries resume the same canonical conversation from a restored checkpoint, so they share the
-    /// user-turn compaction path; subagent, auxiliary and internal requests never do.
-    /// 重试从恢复检查点继续同一规范会话，因此与用户回合共享压缩路径；子代理、辅助及内部请求从不参与。
+    /// Resumable business requests share the same guard, including work delivered by another agent.
+    /// 所有可续跑业务请求共用同一守卫，包括其他代理投递的任务。
     pub const fn supports_host_auto_compaction(self) -> bool {
         matches!(
             self,
-            Self::UserTurn | Self::ExecutionRetry | Self::ShellJobContinuation
+            Self::UserTurn | Self::ExecutionRetry | Self::ShellJobContinuation | Self::AgentTask
         )
     }
 

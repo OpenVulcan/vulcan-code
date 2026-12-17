@@ -730,6 +730,44 @@ pub(super) async fn reprepare_task_runtime_project(
     else {
         return Ok(None);
     };
+    Box::pin(relaunch_child_checkpoint(context, request))
+        .await
+        .map(Some)
+}
+
+/// Resume the same admitted child from committed history, retaining its next physical API identity.
+/// 从已提交历史恢复同一已准入子代理，保留下次物理 API 的身份。
+pub(super) async fn resume_compacted_child(
+    context: &TaskExecutionRuntimeContext,
+    snapshot: &CoreConversationSnapshot,
+    continuation: Option<
+        crate::agent_runtime::execution_models::ExecutionProviderRequestContinuation,
+    >,
+) -> Result<crate::agent_runtime::runtime_stream_launch_payload::RuntimeStreamLaunch, String> {
+    let mut request = context.request_template.clone();
+    request.refresh_project_directory()?;
+    request.conversation_state = core_snapshot_to_session_conversation_state(snapshot)?;
+    // Standalone preflight runs before its prompt is appended. Native V1 already owns that input.
+    // 独立运行的预检早于提示词追加，原生 V1 已经持有该输入。
+    if continuation.is_some() || request.native_agent_collaboration_runtime.is_some() {
+        request.turn_start_mode = Some(
+            crate::agent_runtime::execution_models::ExecutionTurnStartMode::RestoredCheckpoint,
+        );
+        request.prompt.clear();
+        request.provider_visible_agent_messages.clear();
+    }
+    if let Some(continuation) = continuation {
+        request.replace_retry_replay_with_provider_request_continuation(continuation);
+    }
+    Box::pin(relaunch_child_checkpoint(context, request)).await
+}
+
+/// Prepare an existing execution without trying to create its durable profile again.
+/// 重新准备已有执行，不重复创建其持久配置。
+async fn relaunch_child_checkpoint(
+    context: &TaskExecutionRuntimeContext,
+    request: ExecutionPreparationRequest,
+) -> Result<crate::agent_runtime::runtime_stream_launch_payload::RuntimeStreamLaunch, String> {
     // Reuse the child's admitted execution and keep its durable profile intact.
     // 复用子代理已准入的执行，保留其持久配置。
     let prepared = prepare_execution_with_tool_snapshot(
@@ -744,9 +782,7 @@ pub(super) async fn reprepare_task_runtime_project(
         request,
         prepared,
     });
-    Box::pin(launch_prepared_task_runtime_execution(context, execution))
-        .await
-        .map(Some)
+    Box::pin(launch_prepared_task_runtime_execution(context, execution)).await
 }
 
 /// Refreshes only the active child's project and replay-safe request checkpoint.
@@ -781,40 +817,6 @@ pub(crate) async fn prepare_task_runtime_stream_launch(
 ) -> Result<crate::agent_runtime::runtime_stream_launch_payload::RuntimeStreamLaunch, String> {
     let execution = prepare_task_runtime_execution(context, invocation, resolved_config)?;
     Box::pin(launch_prepared_task_runtime_execution(context, execution)).await
-}
-
-/// Builds one child runtime-stream launch and performs an in-process preflight compaction when the first preparation exceeds the budget.
-/// 构建子代理运行时流启动载荷，并在首次准备超过预算时执行进程内前置压缩。
-pub(crate) async fn prepare_task_runtime_stream_launch_with_preflight_compaction(
-    task_runtime: Arc<TaskRuntime>,
-    context: &TaskExecutionRuntimeContext,
-    invocation: &mut TaskExecutionRequest,
-    resolved_config: &TaskSessionResolvedConfig,
-) -> Result<crate::agent_runtime::runtime_stream_launch_payload::RuntimeStreamLaunch, String> {
-    let launch = prepare_task_runtime_stream_launch(context, invocation, resolved_config).await?;
-    if !resolved_config
-        .effective_config
-        .context_compaction
-        .auto_compaction_enabled
-        || !task_launch_should_compact(&launch)
-    {
-        return Ok(launch);
-    }
-
-    if let Some(compacted_snapshot) = run_task_session_context_compaction(
-        task_runtime,
-        context.clone(),
-        invocation.clone(),
-        resolved_config.clone(),
-        crate::agent_runtime::prompt_compaction::ChildTaskCompactionPhase::ActiveBusiness,
-    )
-    .await?
-    {
-        invocation.snapshot = compacted_snapshot;
-        return prepare_task_runtime_stream_launch(context, invocation, resolved_config).await;
-    }
-
-    Ok(launch)
 }
 
 /// Returns whether a prepared child launch should compact its context before provider execution.

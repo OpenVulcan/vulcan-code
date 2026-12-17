@@ -1112,6 +1112,10 @@ fn start_api_with_purpose(
     purpose: ApiPurposeKind,
     now_ms: i64,
 ) -> ApiCallId {
+    let retained_from_seq = handle
+        .capture_controller_projection_snapshot()
+        .unwrap()
+        .retained_from_seq;
     let input = handle
         .read(|document| {
             let through_seq = document.events().last().unwrap().seq;
@@ -1123,7 +1127,7 @@ fn start_api_with_purpose(
                 projection: ProviderProjectionProof {
                     segment_generation: document.segment_generation(),
                     document_revision: document.memory_revision(),
-                    retained_from_seq: Seq::try_new(1).unwrap(),
+                    retained_from_seq,
                     through_seq,
                     fingerprint_sha256: provider_visible_fingerprint(
                         document.events(),

@@ -531,60 +531,48 @@ pub(super) fn spawn_admitted_task_execution(
     let (child_run_start, child_run_task) = spawn_child_run_after_handoff(Box::pin(async move {
         let mut background_request = background_request;
         let mut launch = match initial_launch {
-            Some(launch) => {
-                if background_resolved_config
-                    .effective_config
-                    .context_compaction
-                    .auto_compaction_enabled
-                    && task_launch_should_compact(&launch)
-                    && let Some(snapshot) = Box::pin(run_task_session_context_compaction(
-                        Arc::clone(&background_task_runtime),
-                        context.clone(),
-                        background_request.clone(),
-                        background_resolved_config.clone(),
-                        ChildTaskCompactionPhase::ActiveBusiness,
-                    ))
-                    .await?
-                {
-                    background_request.snapshot = snapshot;
-                    Box::pin(prepare_task_runtime_stream_launch(
-                        &context,
-                        &background_request,
-                        &background_resolved_config,
-                    ))
-                    .await?
-                } else {
-                    launch
-                }
-            }
+            Some(launch) => launch,
             None => {
-                Box::pin(
-                    prepare_task_runtime_stream_launch_with_preflight_compaction(
-                        Arc::clone(&background_task_runtime),
-                        &context,
-                        &mut background_request,
-                        &background_resolved_config,
-                    ),
-                )
+                Box::pin(prepare_task_runtime_stream_launch(
+                    &context,
+                    &background_request,
+                    &background_resolved_config,
+                ))
                 .await?
             }
         };
-        let initial_tool_result_count =
-            task_snapshot_tool_result_count(&background_request.snapshot);
-        let initial_message_ids = background_request
-            .snapshot
-            .messages
-            .iter()
-            .map(|message| message.id.clone())
-            .collect::<std::collections::BTreeSet<_>>();
-        let mut mid_turn_compaction_attempted = false;
+        let mut compaction_attempted = false;
+        if background_resolved_config
+            .effective_config
+            .context_compaction
+            .auto_compaction_enabled
+            && task_launch_should_compact(&launch)
+            && let Some(snapshot) = Box::pin(run_task_session_context_compaction(
+                Arc::clone(&background_task_runtime),
+                context.clone(),
+                background_request.clone(),
+                background_resolved_config.clone(),
+                ChildTaskCompactionPhase::ActiveBusiness,
+            ))
+            .await?
+        {
+            background_request.snapshot = snapshot;
+            compaction_attempted = true;
+            let child = launch
+                .task_execution_context
+                .as_ref()
+                .ok_or("Child compaction requires the original launch context.")?;
+            launch = Box::pin(runtime_launch::resume_compacted_child(
+                child,
+                &background_request.snapshot,
+                None,
+            ))
+            .await?;
+        }
         // Count only directory re-preparations without progress in this child run.
         // 只统计此子代理运行在无进展时的目录重新准备。
         let mut project_restarts = 0;
-        let mut completed_provider_requests = 0usize;
-        let mut completed_tool_results = 0usize;
-        let mut completed_usage = None::<vulcan_core::types::ProviderUsageSnapshot>;
-        let mut completed_last_usage = None::<vulcan_core::types::ProviderUsageSnapshot>;
+        let mut completed = ChildRunAccounting::default();
         let report = loop {
             // Retain the exact active child's launch, including the directory its tools captured.
             // 保留活动子代理的精确启动信息，包括工具捕获的目录。
@@ -618,7 +606,13 @@ pub(super) fn spawn_admitted_task_execution(
                         candidate, ..
                     } => {
                         candidate.project_directory = launch_project.clone();
+                        if compaction_attempted {
+                            candidate.mark_compaction_attempted();
+                        }
                     }
+                    // Only a confirmed durable start grants another compaction, exactly as for root turns.
+                    // 与根回合一致，只有确认可靠起始后才允许再次压缩。
+                    ExecutionStreamEvent::RequestStarted { .. } => compaction_attempted = false,
                     ExecutionStreamEvent::ProviderRouteSwitchRequired {
                         conversation_state,
                         provider_request_continuation,
@@ -640,9 +634,14 @@ pub(super) fn spawn_admitted_task_execution(
                     ExecutionStreamEvent::ContextCompactionRequired {
                         conversation_state,
                         reason,
+                        provider_request_continuation,
                         ..
                     } => {
-                        compaction_state = Some((conversation_state.clone(), reason.clone()));
+                        compaction_state = Some((
+                            conversation_state.clone(),
+                            reason.clone(),
+                            provider_request_continuation.clone(),
+                        ));
                     }
                     ExecutionStreamEvent::Finished(finished_report) => {
                         terminal_report = Some(finished_report.clone());
@@ -658,14 +657,14 @@ pub(super) fn spawn_admitted_task_execution(
             if let Some(mut terminal_report) = terminal_report {
                 merge_task_mid_turn_report(
                     &mut terminal_report,
-                    completed_provider_requests,
-                    completed_usage.as_ref(),
-                    completed_last_usage.as_ref(),
+                    completed.provider_requests,
+                    completed.usage.as_ref(),
+                    completed.last_usage.as_ref(),
                 );
                 break terminal_report;
             }
             if let Some(((conversation_state, continuation), launched_context)) =
-                project_checkpoint.zip(launched_context)
+                project_checkpoint.zip(launched_context.as_ref())
             {
                 if checkpoint_provider_requests > 0 {
                     project_restarts = 0;
@@ -675,7 +674,7 @@ pub(super) fn spawn_admitted_task_execution(
                     return Err("The child project directory kept changing before dispatch.".into());
                 }
                 if let Some(replacement) = Box::pin(runtime_launch::reprepare_task_runtime_project(
-                    &launched_context,
+                    launched_context,
                     conversation_state.clone(),
                     continuation,
                 ))
@@ -684,42 +683,36 @@ pub(super) fn spawn_admitted_task_execution(
                     // Provider accounting stays with this child run across the same logical turn.
                     // 同一逻辑回合期间，供应商计量始终归于此子代理运行。
                     let checkpoint = build_core_conversation_snapshot(&conversation_state)?;
-                    completed_provider_requests =
-                        completed_provider_requests.saturating_add(checkpoint_provider_requests);
-                    let (usage, last_usage) =
-                        task_snapshot_provider_usage_after(&checkpoint, &initial_message_ids);
-                    completed_usage = usage
-                        .or(completed_usage)
-                        .or_else(|| checkpoint_usage.clone());
-                    completed_last_usage = last_usage.or(checkpoint_usage).or(completed_last_usage);
-                    completed_tool_results = task_snapshot_tool_result_count(&checkpoint)
-                        .saturating_sub(initial_tool_result_count);
+                    completed.record(
+                        &background_request.snapshot,
+                        &checkpoint,
+                        checkpoint_provider_requests,
+                        checkpoint_usage,
+                    );
                     background_request.snapshot = checkpoint;
                     launch = replacement;
                     continue;
                 }
             }
-            let Some((conversation_state, reason)) = compaction_state else {
+            let Some((conversation_state, reason, continuation)) = compaction_state else {
                 return Err(format!(
                     "Task `{}` finished without a terminal execution report.",
                     background_request.task_id
                 ));
             };
-            if mid_turn_compaction_attempted {
+            if compaction_attempted {
                 return Err(format!(
                     "Task `{}` requested repeated mid-turn context compaction after `{reason}`.",
                     background_request.task_id
                 ));
             }
             let checkpoint_snapshot = build_core_conversation_snapshot(&conversation_state)?;
-            completed_tool_results = task_snapshot_tool_result_count(&checkpoint_snapshot)
-                .saturating_sub(initial_tool_result_count);
-            completed_provider_requests =
-                completed_provider_requests.saturating_add(checkpoint_provider_requests);
-            let (snapshot_usage, snapshot_last_usage) =
-                task_snapshot_provider_usage_after(&checkpoint_snapshot, &initial_message_ids);
-            completed_usage = snapshot_usage.or_else(|| checkpoint_usage.clone());
-            completed_last_usage = snapshot_last_usage.or(checkpoint_usage);
+            completed.record(
+                &background_request.snapshot,
+                &checkpoint_snapshot,
+                checkpoint_provider_requests,
+                checkpoint_usage,
+            );
             background_request.snapshot = checkpoint_snapshot;
             let compacted_snapshot = Box::pin(run_task_session_context_compaction(
                 Arc::clone(&background_task_runtime),
@@ -736,11 +729,14 @@ pub(super) fn spawn_admitted_task_execution(
                 )
             })?;
             background_request.snapshot = compacted_snapshot;
-            mid_turn_compaction_attempted = true;
-            launch = Box::pin(prepare_task_runtime_stream_launch(
-                &context,
-                &background_request,
-                &background_resolved_config,
+            compaction_attempted = true;
+            let child = launched_context
+                .as_ref()
+                .ok_or("Child compaction requires the original launch context.")?;
+            launch = Box::pin(runtime_launch::resume_compacted_child(
+                child,
+                &background_request.snapshot,
+                Some(continuation),
             ))
             .await?;
         };
@@ -765,7 +761,7 @@ pub(super) fn spawn_admitted_task_execution(
         )?;
         outcome.tool_calls_processed = outcome
             .tool_calls_processed
-            .saturating_add(completed_tool_results);
+            .saturating_add(completed.tool_results);
         if let Some(segment) = outcome.usage_segments.first_mut() {
             segment.tool_call_count = outcome.tool_calls_processed;
         }
@@ -1207,6 +1203,46 @@ fn task_snapshot_tool_result_count(snapshot: &CoreConversationSnapshot) -> usize
             )
         })
         .count()
+}
+
+/// Totals for completed launches, independent of which messages survive the next summary.
+/// 已完成各次启动的累计值，不依赖下一次摘要保留哪些消息。
+#[derive(Default)]
+struct ChildRunAccounting {
+    provider_requests: usize,
+    tool_results: usize,
+    usage: Option<vulcan_core::types::ProviderUsageSnapshot>,
+    last_usage: Option<vulcan_core::types::ProviderUsageSnapshot>,
+}
+
+impl ChildRunAccounting {
+    /// Count only the delta since this launch, so retained tails are never counted twice.
+    /// 仅计入本次启动以来的增量，避免保留尾部被重复计量。
+    fn record(
+        &mut self,
+        initial: &CoreConversationSnapshot,
+        checkpoint: &CoreConversationSnapshot,
+        requests: usize,
+        last: Option<vulcan_core::types::ProviderUsageSnapshot>,
+    ) {
+        self.provider_requests = self.provider_requests.saturating_add(requests);
+        self.tool_results = self.tool_results.saturating_add(
+            task_snapshot_tool_result_count(checkpoint)
+                .saturating_sub(task_snapshot_tool_result_count(initial)),
+        );
+        let ids = initial
+            .messages
+            .iter()
+            .map(|message| message.id.clone())
+            .collect();
+        let (usage, latest) = task_snapshot_provider_usage_after(checkpoint, &ids);
+        if let Some(delta) = usage.as_ref().or(last.as_ref()).filter(|_| requests > 0) {
+            self.usage
+                .get_or_insert_with(Default::default)
+                .accumulate_from(delta);
+            self.last_usage = latest.or(last);
+        }
+    }
 }
 
 /// Accumulates successful provider usage from messages appended after the invocation baseline.
@@ -1907,6 +1943,11 @@ mod mid_turn_compaction_tests {
         };
 
         assert_eq!(task_snapshot_tool_result_count(&snapshot), 1);
+        let mut totals = ChildRunAccounting::default();
+        totals.record(&Default::default(), &snapshot, 1, None);
+        totals.record(&snapshot, &snapshot, 0, None);
+        totals.record(&Default::default(), &snapshot, 1, None);
+        assert_eq!(totals.tool_results, 2);
     }
 
     /// Verifies pre-compaction accounting sums every newly appended assistant usage observation.
@@ -1949,6 +1990,31 @@ mod mid_turn_compaction_tests {
         assert_eq!(cumulative.audio_input_tokens, Some(7));
         assert_eq!(cumulative.audio_output_tokens, Some(7));
         assert_eq!(last.and_then(|usage| usage.total_tokens), Some(4));
+
+        // A second compaction keeps one assistant in the tail and drops the rest.
+        // 第二次压缩前的窗口只保留上一段尾部的一条助手消息。
+        let mut totals = ChildRunAccounting::default();
+        let window = |messages| CoreConversationSnapshot {
+            messages,
+            ..Default::default()
+        };
+        totals.record(
+            &window(vec![assistant("existing", 100)]),
+            &snapshot,
+            2,
+            None,
+        );
+        let retained = window(vec![assistant("two", 4)]);
+        totals.record(&retained, &retained, 0, None);
+        totals.record(
+            &retained,
+            &window(vec![assistant("two", 4), assistant("three", 9)]),
+            1,
+            None,
+        );
+        assert_eq!(totals.provider_requests, 3);
+        assert_eq!(totals.usage.unwrap().total_tokens, Some(16));
+        assert_eq!(totals.last_usage.unwrap().total_tokens, Some(9));
     }
 }
 

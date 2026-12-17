@@ -950,9 +950,12 @@ fn spawn_agent_stream_task_with_restart_state(
                 }
                 ExecutionStreamEvent::ProviderRequestPreparationBoundary {
                     event,
-                    candidate,
+                    mut candidate,
                     completion,
                 } => {
+                    if restart_state.auto_compaction_already_attempted {
+                        candidate.mark_compaction_attempted();
+                    }
                     let event_kind = event.kind;
                     let lifecycle = event.v1_lifecycle.clone();
                     // Once any prior V1 durability checkpoint fails, reject later preparation locally.

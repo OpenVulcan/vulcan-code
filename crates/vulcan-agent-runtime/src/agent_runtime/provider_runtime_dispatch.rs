@@ -321,15 +321,11 @@ pub(crate) fn execute_provider_prompt_stream(
                 .as_ref()
                 .and_then(|budget| budget.auto_compact_prefill_input_tokens),
         )
-        // Only user turns and their retries own a host compaction path that can resume after the line.
-        // 只有用户回合及其重试拥有可在压缩线后继续执行的宿主压缩路径。
+        // Eligibility lasts across tool calls. Only the host knows which request just compacted.
+        // 工具回传后仍需检查；只有宿主知道哪次请求刚刚完成压缩。
         .with_turn_compaction_line(
             preparation.prompt_purpose.supports_host_auto_compaction()
-                && preparation.dedicated_session.is_none()
-                && preparation
-                    .context_budget
-                    .as_ref()
-                    .is_some_and(|budget| !budget.should_compact()),
+                && preparation.dedicated_session.is_none(),
         ),
     );
     let retry_policy = ProviderRetryPolicy::from_config(&config.retry);

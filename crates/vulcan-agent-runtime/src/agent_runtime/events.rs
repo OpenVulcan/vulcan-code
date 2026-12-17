@@ -103,6 +103,16 @@ pub struct ProviderRequestPreparationCandidate {
 }
 
 impl ProviderRequestPreparationCandidate {
+    /// Avoid a second compaction before dispatch. Only this candidate's guard changes, so the next
+    /// tool follow-up checks the line again even when the provider did not report usage.
+    /// 避免分派前重复压缩。仅调整本候选的守卫，即使没有用量回报，下次工具回传也会重新检查。
+    pub fn mark_compaction_attempted(&mut self) {
+        self.request_budget_guard = self
+            .request_budget_guard
+            .take()
+            .map(|guard| guard.with_turn_compaction_line(false));
+    }
+
     /// Recomputes and validates budget facts against the exact V1-rebuilt request.
     /// 针对精确 V1 重建请求重新计算并校验预算事实。
     ///

@@ -123,20 +123,21 @@ async fn late_insertion_continuation_preserves_collaboration_guidance() {
 /// `handle` keeps its logical business turn open for the separate completion decision.
 /// `handle` 保持逻辑业务回合开放，供独立完成判断使用。
 pub(super) fn finish_business_response(handle: &Arc<SessionHandle>) {
+    finish_response(handle, start_api(handle), "Business response");
+}
+
+/// Completes the specified API and returns its assistant sequence for summary commits.
+/// 完成指定 API，返回提交摘要所需的助手消息序号。
+fn finish_response(handle: &Arc<SessionHandle>, api: ApiCallId, text: &str) -> Seq {
     use vulcan_session_core::v1::UsageSnapshot;
     use vulcan_session_core::v1::document::ApiCompletion;
     use vulcan_session_core::v1::event::{
         ApiCallStatus, ApiEndReason, ApiTimings, AssistantSemanticStatus, ContinuationEligibility,
     };
-    let api = start_api(handle);
-    handle
-        .update_assistant_text(
-            api,
-            "Business response",
-            AssistantSemanticStatus::Completed,
-            8,
-        )
-        .unwrap();
+    let seq = handle
+        .update_assistant_text(api, text, AssistantSemanticStatus::Completed, 8)
+        .unwrap()
+        .value;
     handle
         .mutate_durable(
             SessionMutationAdmission::ExistingTurn,
@@ -159,6 +160,93 @@ pub(super) fn finish_business_response(handle: &Arc<SessionHandle>) {
             },
         )
         .unwrap();
+    seq
+}
+
+/// Compact closed history before the first agent API and settle the original delivery exactly once.
+/// 首次代理 API 前压缩已结束的历史，随后只结算原投递一次。
+#[tokio::test]
+async fn agent_task_compaction_preserves_claim_and_returns_once() {
+    use crate::webui_prompt_lifecycle::agent_task_dispatch_authority_from_v1_handle as authority;
+    use vulcan_session_core::v1::document::CompactionCommitInput;
+    use vulcan_session_core::v1::event::TurnOutcome;
+    let (_root, invocation, target, context) = message_fixture(false).await;
+    let sent = send(
+        &invocation,
+        &target,
+        context,
+        SessionMessageDeliveryMode::Queue,
+        "Run after summary",
+    )
+    .await
+    .unwrap();
+    let delivery = CollaborationDeliveryId::try_new(sent["delivery_id"].as_str().unwrap()).unwrap();
+    let acceptance = target
+        .read(|doc| doc.collaboration_state().inbound_task_messages[&delivery].clone())
+        .unwrap();
+    target
+        .mutate_durable(
+            SessionMutationAdmission::ExistingTurn,
+            SessionFlushReason::TurnCompleted,
+            |doc| doc.close_turn(TurnOutcome::Completed, 1, 5),
+        )
+        .unwrap();
+    task_launch::claim_task_candidate(&invocation, &target, acceptance)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = authority(&target, &delivery).unwrap();
+    let boundary = target
+        .read(|doc| doc.active_turn().unwrap().start_seq)
+        .unwrap();
+    let api = start_api_with_purpose(&target, ApiPurposeKind::Compaction, 6);
+    let summary = finish_response(&target, api, "Earlier work");
+    target
+        .record_compaction(
+            CompactionCommitInput::new(
+                api,
+                summary,
+                boundary,
+                "Earlier work",
+                LockedBaselineProjection::empty(),
+            ),
+            10,
+        )
+        .unwrap();
+    let after = authority(&target, &delivery).unwrap();
+    assert_eq!(after.execution_id, before.execution_id);
+    assert_eq!(after.input_seq, before.input_seq);
+    assert_eq!(after.turn_id, before.turn_id);
+    assert_eq!(
+        target
+            .capture_controller_projection_snapshot()
+            .unwrap()
+            .retained_from_seq,
+        boundary
+    );
+    finish_business_response(&target);
+    target.complete_successful_turn(12).await.unwrap();
+    for expected in [1, 0] {
+        assert_eq!(
+            reconcile_task_results_for_session(&invocation.state, target.session_id())
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    let source = load_session_v1_for_runtime(&invocation.source_handle.storage_locator().unwrap())
+        .unwrap()
+        .document;
+    let receipt = &source.collaboration_state().received_task_results[&delivery];
+    assert!(
+        receipt
+            .result
+            .terminal
+            .as_ref()
+            .unwrap()
+            .final_assistant
+            .is_some()
+    );
 }
 
 /// Late steering cannot close with an old answer; its next actual business request permits completion.
