@@ -2410,14 +2410,11 @@ impl ProviderV1StreamSink {
         let purpose = facts.purpose;
         // Use the same physical boundary on both the first request and tool follow-ups.
         // 首次请求及工具后续请求共用同一个物理边界。
-        let check_image_pressure = matches!(
-            purpose,
-            vulcan_session_core::v1::event::ApiPurposeKind::MainGeneration
-                | vulcan_session_core::v1::event::ApiPurposeKind::RetryGeneration
-                | vulcan_session_core::v1::event::ApiPurposeKind::Continue
-        ) && candidate.context_budget.as_ref().is_some_and(|budget| {
-            budget.compaction_auto_enabled && budget.baseline_matches_active_runtime
-        }) && self.handle.supports_conversation_image_compaction()?;
+        let check_image_pressure = crate::context_compaction::contributes_context_pressure(purpose)
+            && candidate.context_budget.as_ref().is_some_and(|budget| {
+                budget.compaction_auto_enabled && budget.baseline_matches_active_runtime
+            })
+            && self.handle.supports_conversation_image_compaction()?;
         let request = facts.request.clone();
         let continuation_action_id = facts.continuation_action_id.clone();
         let prepared_at_ms = facts.prepared_at_ms;

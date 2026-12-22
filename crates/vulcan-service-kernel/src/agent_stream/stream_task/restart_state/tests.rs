@@ -267,13 +267,25 @@ fn question_scope_survives_restarts_and_rejected_preparation() {
             state.question_execution.as_ref().unwrap().turn_id,
             TurnId::try_new(1).unwrap()
         );
-        // A subsequent successful physical request changes only the API identity.
-        // 后续成功物理请求只改变 API 身份。
+        // A compaction boundary is not a physical QA permit. Keep the last API until resumption.
+        // 压缩边界不是答疑请求许可。续跑放行前保留上一次 API 身份。
+        state.observe_preparation(&Ok(PreparedPhysicalApi::ContextCompactionRequired {
+            reason: "over budget".into(),
+        }));
+        state = state.with_auto_compaction_attempted(true);
+        assert_eq!(state.terminal_scope(), captured);
         let mut next = successful_permit_fixture();
-        if let PreparedPhysicalApi::SessionV1 { core_start, .. } = &mut next {
+        if let PreparedPhysicalApi::SessionV1 {
+            core_start,
+            purpose,
+            ..
+        } = &mut next
+        {
+            *purpose = vulcan_session_core::v1::ApiPurposeKind::QuestionExecution;
             core_start.api_call_id = ApiCallId::try_new(2).unwrap();
         }
         state.observe_preparation(&Ok(next));
+        assert!(!state.auto_compaction_already_attempted);
         assert_eq!(
             state.terminal_scope(),
             TerminalSettlementScope::QuestionExecution {

@@ -6,6 +6,18 @@ use super::*;
 mod preflight;
 pub(super) use preflight::observed_compaction_budget_before_provider_request;
 
+/// Only calls growing the conversation contribute pressure. A summary must not trigger itself.
+/// 只统计增长会话上下文的请求。压缩摘要不能再次触发自身。
+pub(crate) fn contributes_context_pressure(
+    purpose: vulcan_session_core::v1::ApiPurposeKind,
+) -> bool {
+    use vulcan_session_core::v1::ApiPurposeKind::*;
+    match purpose {
+        MainGeneration | RetryGeneration | Continue | Subagent | QuestionExecution => true,
+        Compaction => false,
+    }
+}
+
 /// Returns the current compact budget note for one compaction status row.
 /// 返回单条压缩状态行使用的当前预算摘要。
 pub(crate) fn context_compaction_budget_note_from_state(

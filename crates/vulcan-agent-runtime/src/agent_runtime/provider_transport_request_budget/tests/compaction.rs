@@ -433,11 +433,11 @@ fn agent_compaction_checks_each_business_request_and_preserves_hard_limit() {
         );
         let business = matches!(
             purpose,
-            UserTurn | AgentTask | ExecutionRetry | ShellJobContinuation
+            UserTurn | AgentTask | ExecutionRetry | ShellJobContinuation | QuestionExecution
         );
         let mut original = candidate.clone();
         original.request_budget_guard = Some(guard);
-        for tokens in [319113, 381058, 662007] {
+        for tokens in [319113, 335700, 381058, 554070, 767890] {
             let anchor = v1_budget_anchor(&request, projection.clone(), tokens);
             let mut next = original.clone();
             let decision = next

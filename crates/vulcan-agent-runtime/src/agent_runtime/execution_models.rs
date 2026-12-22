@@ -607,13 +607,19 @@ impl ExecutionPromptPurpose {
         )
     }
 
-    /// Resumable business requests share the same guard, including work delivered by another agent.
-    /// 所有可续跑业务请求共用同一守卫，包括其他代理投递的任务。
+    /// Collaboration questions own an independent execution but grow the same session history.
+    /// 协作答疑独立结算，但同样会增长会话历史。新增执行用途必须明确选择压缩策略。
     pub const fn supports_host_auto_compaction(self) -> bool {
-        matches!(
-            self,
-            Self::UserTurn | Self::ExecutionRetry | Self::ShellJobContinuation | Self::AgentTask
-        )
+        match self {
+            Self::UserTurn
+            | Self::ExecutionRetry
+            | Self::ShellJobContinuation
+            | Self::AgentTask
+            | Self::QuestionExecution => true,
+            Self::ContextCompaction
+            | Self::ContextCompactionCachePreserving
+            | Self::GitCommitSummary => false,
+        }
     }
 
     /// Returns whether this purpose should run completed-turn hooks.

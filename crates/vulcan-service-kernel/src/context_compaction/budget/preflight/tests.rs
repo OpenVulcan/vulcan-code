@@ -2,6 +2,7 @@
 //! 使用真实分段持久化、无供应商调用的分派前预算回归。
 
 use super::*;
+mod question_return;
 use crate::session_runtime_registry_v1::{
     SessionFlushReason, SessionHandle, SessionMutationAdmission,
 };
@@ -10,7 +11,8 @@ use vulcan_session_core::v1::{
     context::LockedBaselineProjection,
     document::{ApiCompletion, CompactionCommitInput, PrepareAndStartApiInput},
     event::{
-        ApiCallStatus, ApiEndReason, ApiRequestSnapshot, AssistantSemanticStatus, TurnOutcome,
+        ApiCallStatus, ApiEndReason, ApiPurposeKind, ApiRequestSnapshot, AssistantSemanticStatus,
+        TurnOutcome,
     },
     ids::ApiCallId,
     stats::UsageSnapshot,
@@ -383,6 +385,39 @@ fn preflight_missing_usage_does_not_become_zero_or_use_summary_usage() {
         UsageSnapshot {
             input_tokens: Some(100),
             output_tokens: Some(20),
+            ..Default::default()
+        },
+    );
+    assert!(!fixture.observed().unwrap().should_compact());
+}
+
+/// A return can outgrow the original business request. Its usage must survive a cold reload.
+/// 回流请求可超过原业务请求的预算，冷加载后仍须采用回流用量。
+#[test]
+fn preflight_tracks_question_pressure_across_reload_and_resumption() {
+    let mut fixture = Fixture::new();
+    fixture.complete(
+        fixture.start(ApiPurposeKind::MainGeneration),
+        ApiCallStatus::Completed,
+        UsageSnapshot {
+            input_tokens: Some(100),
+            ..Default::default()
+        },
+    );
+    let question = fixture.start(ApiPurposeKind::QuestionExecution);
+    fixture.complete(question, ApiCallStatus::Completed, over_line_usage());
+    fixture.reload();
+    let budget = fixture.observed().unwrap();
+    assert!(budget.should_compact());
+    assert_eq!(
+        budget.provider_anchor_call_id,
+        Some(question.value().to_string())
+    );
+    fixture.complete(
+        fixture.start(ApiPurposeKind::QuestionExecution),
+        ApiCallStatus::Completed,
+        UsageSnapshot {
+            input_tokens: Some(100),
             ..Default::default()
         },
     );

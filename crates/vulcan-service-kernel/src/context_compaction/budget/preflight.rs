@@ -3,10 +3,7 @@
 
 use super::*;
 use vulcan_agent_runtime::agent_runtime::provider::ProviderRuntimeBlueprint;
-use vulcan_session_core::v1::{
-    SessionDocument,
-    event::{ApiPurposeKind, EventBody},
-};
+use vulcan_session_core::v1::{SessionDocument, event::EventBody};
 
 /// Reads prior uncompacted business usage with the pending request's frozen route and policy.
 /// 按待发请求冻结的路由与策略读取此前尚未压缩的业务用量。
@@ -101,13 +98,7 @@ fn observed_compaction_budget_from_document(
         let EventBody::ApiStats(stats) = &event.event else {
             continue;
         };
-        if !matches!(
-            stats.purpose,
-            ApiPurposeKind::MainGeneration
-                | ApiPurposeKind::RetryGeneration
-                | ApiPurposeKind::Continue
-                | ApiPurposeKind::Subagent
-        ) {
+        if !contributes_context_pressure(stats.purpose) {
             continue;
         }
         // API identity, rather than neighboring positions or success status, owns the usage sample.
