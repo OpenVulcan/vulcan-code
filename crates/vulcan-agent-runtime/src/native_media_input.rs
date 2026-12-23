@@ -13,7 +13,7 @@ mod budget;
 use crate::image_conversion;
 mod projection;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod tool;
 
 pub(crate) use budget::budget_snapshot;
@@ -71,6 +71,44 @@ struct NativeUploadOrigin {
     /// Original expiry, using the existing no-expiry integer sentinel.
     /// 原过期时间，使用既有无过期整数哨兵。
     expires_at_unix_millis: u64,
+}
+
+// Restrict replacement to free text. MIME, payloads and upload identities must survive replay.
+// 仅替换自由文本。MIME、媒体字节与上传标识必须保持原样以供回放。
+pub(crate) fn redact_read_media_output(
+    output: &str,
+    mut redact: impl FnMut(&mut String),
+) -> Result<String, String> {
+    let mut envelope: NativeMediaEnvelope =
+        serde_json::from_str(output).map_err(|_| "Invalid native media tool output.")?;
+    let resource = &mut envelope.resource;
+    if envelope.version != ENVELOPE_VERSION
+        || envelope.byte_len == 0
+        || resource.local_path.is_some()
+    {
+        return Err("Invalid native media tool result.".into());
+    }
+    match (resource.source_kind, &envelope.upload) {
+        (ResourceSourceKind::InlineData, None) => {
+            let data = projection::inline_data(resource)?;
+            if data.len() as u64 > vulcan_provider_adapters::MEDIA_INLINE_ENCODED_HARD_LIMIT_BYTES
+                || Some(data.len() as u64)
+                    != vulcan_provider_adapters::media_base64_encoded_len(envelope.byte_len)
+            {
+                return Err("Invalid native media payload size. No content was attached.".into());
+            }
+        }
+        (ResourceSourceKind::ProviderFileId | ResourceSourceKind::RemoteUrl, Some(_)) => {}
+        _ => return Err("Invalid native media delivery reference.".into()),
+    }
+    redact(&mut envelope.text);
+    for text in [&mut resource.file_name, &mut resource.resource_path]
+        .into_iter()
+        .flatten()
+    {
+        redact(text);
+    }
+    serde_json::to_string(&envelope).map_err(|error| error.to_string())
 }
 
 /// Parses host-marked `text` from direct execution or the V1 controller's exact model_output wrapper.

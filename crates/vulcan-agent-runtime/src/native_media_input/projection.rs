@@ -445,7 +445,7 @@ fn flush_media(messages: &mut Vec<AiMessage>, pending: &mut Vec<ContentItem>) {
 
 /// Extracts Base64 from exact inline `resource`, rejecting mismatched MIME and malformed framing.
 /// 从精确内联`resource`提取Base64，拒绝MIME不匹配或封装损坏。
-fn inline_data(resource: &ResourceReference) -> Result<&str, String> {
+pub(super) fn inline_data(resource: &ResourceReference) -> Result<&str, String> {
     // Inline resources have an explicit MIME and data-URL channel.
     // 内联资源具有明确MIME及数据URL通道。
     let mime = resource

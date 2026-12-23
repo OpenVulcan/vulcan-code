@@ -234,7 +234,8 @@ pub(super) async fn read_media(
     // The receipt discloses local conversion or downscaling without changing durable envelope schema.
     // 回执明确本地转换或缩小，不改变持久信封结构。
     let mut conversion_notice = String::new();
-    let native = supported_mimes(&selection).contains(&mime.as_str());
+    let mimes = supported_mimes(&selection);
+    let native = mimes.contains(&mime.as_str());
     let targets = image_conversion::CompressionTargets {
         original: native,
         jpeg: supports_mime(&selection, ResourceKind::Image, "image/jpeg"),
@@ -243,15 +244,43 @@ pub(super) async fn read_media(
     // Images are compressed like composer attachments, converting unsupported formats in the same pass;
     // formats with no converter or output target fall through to the explicit MIME rejection below.
     // 图片按输入区附件方式压缩，并在同一步转换不受支持的格式；无转换器或无输出目标的格式交给下方明确拒绝。
+    // Preserve immutable upload ownership before moving the selection into execution resolution.
+    // 将选择移入执行解析前保留不可变上传归属。
+    let route_identity = crate::agent_runtime::provider::provider_route_lease_identity(&selection);
+    // Resolving execution does not call an understanding model or reselect the active route.
+    // 解析执行不调用理解模型，也不重新选择当前路线。
+    let execution = Arc::new(
+        runtime
+            .resolve_execution_from_frozen_selection(selection)
+            .await?,
+    );
     if mime.starts_with("image/")
         && (native
             || (image_conversion::codec_for_mime(&mime).is_some() && (targets.jpeg || targets.png)))
-        && let Some(image) = image_conversion::compress_file(
+        && let Some(image) = image_conversion::compress_file_for_delivery(
             &local_path,
             byte_len,
             expected_identity.as_ref(),
             &mime,
             targets,
+            {
+                let execution = Arc::clone(&execution);
+                move |mime, size| {
+                    let (_, decision) = plan_read(&execution, ResourceKind::Image, mime, size)?;
+                    match decision {
+                        MediaDeliveryDecision::Attachment { reason }
+                        | MediaDeliveryDecision::Reject { reason } => {
+                            use vulcan_provider_adapters::MediaDeliveryRejection::*;
+                            match reason {
+                                TargetSizeLimit | UploadSizeLimit | InlineThreshold
+                                | EncodedBudget => Ok(false),
+                                _ => Err(reason.explanation().to_string()),
+                            }
+                        }
+                        _ => Ok(true),
+                    }
+                }
+            },
         )
         .await
         .map_err(|error| {
@@ -288,48 +317,13 @@ pub(super) async fn read_media(
     // 通用文件仍由普通文件工具负责。
     let kind = resource_kind(descriptor.kind)
         .ok_or("read_media supports images, audio, video and PDF only.")?;
-    if !supports_mime(&selection, kind, &mime) {
+    if !mimes.contains(&mime.as_str()) {
         return Err(format!(
             "read_media cannot read MIME type `{mime}` with your current model and protocol.\n{}",
-            media_type_guidance(&supported_mimes(&selection))
+            media_type_guidance(&mimes)
         ));
     }
-    // Preserve immutable upload ownership before moving the selection into execution resolution.
-    // 将选择移入执行解析前保留不可变上传归属。
-    let route_identity = crate::agent_runtime::provider::provider_route_lease_identity(&selection);
-    // Resolving execution does not call an understanding model or reselect the active route.
-    // 解析执行不调用理解模型，也不重新选择当前路线。
-    let execution = runtime
-        .resolve_execution_from_frozen_selection(selection)
-        .await?;
-    // The exact upload contract governs both transfer availability and hard limits.
-    // 精确上传契约同时控制传输可用性与硬限制。
-    let upload =
-        execution
-            .client
-            .conversation_media_upload_contract(&execution.route, kind, &mime)?;
-    // Tool content becomes main-conversation input and therefore uses conversation policy.
-    // 工具内容成为主会话输入，因此使用会话策略。
-    let mut planner = MediaDeliveryPlanner::new(
-        execution.media_delivery_policy,
-        MediaDeliveryPurpose::Conversation,
-    )?;
-    // Size admission occurs before source hashing or transfer.
-    // 大小准入发生在来源哈希或传输之前。
-    let decision = planner.plan(
-        MediaDeliveryTarget {
-            profile_id: &execution.route.protocol_route.protocol_profile_id,
-            model_inputs: &execution.model.capabilities.input_resources,
-            constraint: execution
-                .route
-                .protocol_route
-                .input_resource_constraints
-                .iter()
-                .find(|constraint| constraint.resource_kind == kind),
-            upload: upload.as_ref(),
-        }
-        .facts(kind, &mime, byte_len, MediaDeliveryOrigin::NewIntent, 1),
-    )?;
+    let (upload, decision) = plan_read(&execution, kind, &mime, byte_len)?;
     if let MediaDeliveryDecision::Attachment { reason } | MediaDeliveryDecision::Reject { reason } =
         decision
     {
@@ -497,4 +491,49 @@ async fn read_inline(
         return Err("Media source changed during reading.".into());
     }
     Ok(bytes)
+}
+
+// Probing a candidate must neither reserve bytes in the final plan nor upload the file.
+// 试算候选编码时不能占用最终预算，也不能触发实际上传。
+fn plan_read(
+    execution: &vulcan_provider_adapters::ResolvedPublicAiExecution,
+    kind: ResourceKind,
+    mime: &str,
+    byte_len: u64,
+) -> Result<
+    (
+        Option<vulcan_provider_adapters::ConversationMediaUploadContract>,
+        MediaDeliveryDecision,
+    ),
+    String,
+> {
+    // The exact upload contract governs both transfer availability and hard limits.
+    // 精确上传契约同时控制传输可用性与硬限制。
+    let upload =
+        execution
+            .client
+            .conversation_media_upload_contract(&execution.route, kind, mime)?;
+    // Tool content becomes main-conversation input and therefore uses conversation policy.
+    // 工具内容成为主会话输入，因此使用会话策略。
+    let mut planner = MediaDeliveryPlanner::new(
+        execution.media_delivery_policy,
+        MediaDeliveryPurpose::Conversation,
+    )?;
+    // Size admission occurs before source hashing or transfer.
+    // 大小准入发生在来源哈希或传输之前。
+    let decision = planner.plan(
+        MediaDeliveryTarget {
+            profile_id: &execution.route.protocol_route.protocol_profile_id,
+            model_inputs: &execution.model.capabilities.input_resources,
+            constraint: execution
+                .route
+                .protocol_route
+                .input_resource_constraints
+                .iter()
+                .find(|constraint| constraint.resource_kind == kind),
+            upload: upload.as_ref(),
+        }
+        .facts(kind, mime, byte_len, MediaDeliveryOrigin::NewIntent, 1),
+    )?;
+    Ok((upload, decision))
 }

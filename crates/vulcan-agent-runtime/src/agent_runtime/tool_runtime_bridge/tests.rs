@@ -171,6 +171,123 @@ fn host_credential_is_redacted_from_tool_model_and_host_results() {
 
 /// Supplies a synthetic historical secret through the same host port as production.
 /// 通过与生产相同的宿主端口提供合成历史密钥。
+#[tokio::test]
+async fn native_media_bridge_preserves_payloads_and_redacts_text_only_for_real_reader() {
+    use crate::native_media_input::{
+        READ_MEDIA_TOOL_ID, build_read_media_candidate, tests::fixture,
+    };
+    use base64::Engine;
+    let directory = tempfile::tempdir().unwrap();
+    let encoded = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .unwrap();
+    let runtime = TaskRuntime::new();
+    for (name, secret) in [("TEST", "Rw0K"), ("META", "byte_len")] {
+        assert!(runtime.register_environment_secret(name, secret).unwrap());
+    }
+    for (profile, extension) in [
+        (vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID, "png"),
+        (vulcan_llm_core::OPENAI_CHAT_PROFILE_ID, "wav"),
+        (vulcan_llm_core::OPENAI_CHAT_PROFILE_ID, "mp4"),
+        (vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID, "pdf"),
+    ] {
+        let (ai, _, selection) = fixture(profile);
+        let path = directory.path().join(format!("Rw0K.{extension}"));
+        std::fs::write(&path, &bytes).unwrap();
+        let manager = VulcanToolsManager::new(vec![
+            build_read_media_candidate(ai, selection, None, None).unwrap(),
+        ]);
+        let definitions = manager.resolve_for_execution_mode("Build").definitions;
+        let bridge = VulcanManagedToolRuntimeBridge::new(
+            Arc::new(manager),
+            &definitions,
+            Uuid::nil(),
+            "Build",
+        )
+        .with_sensitive_tool_output_values(runtime.sensitive_tool_output_values());
+        let request = ToolInvocationRequest {
+            request_stream_id: "request-media".into(),
+            tool_call_id: "media".into(),
+            tool_name: READ_MEDIA_TOOL_ID.into(),
+            arguments: json!({"path":path}),
+            argument_parse_error: None,
+            raw_arguments: Default::default(),
+            user_request: Default::default(),
+        };
+        let _identity = install_test_invocation_identity(&bridge, &request, 101, 102, 103);
+        let mut result = bridge.execute_tool(&request).await.unwrap();
+        assert!(!result.is_error, "{}", result.model_output);
+        let envelope: serde_json::Value = serde_json::from_str(&result.model_output).unwrap();
+        assert_eq!(envelope["byte_len"], bytes.len());
+        let data = envelope["resource"]["url"]
+            .as_str()
+            .unwrap()
+            .split_once(";base64,")
+            .unwrap()
+            .1;
+        assert_eq!(data, encoded);
+        for value in [
+            &envelope["text"],
+            &envelope["resource"]["file_name"],
+            &envelope["resource"]["resource_path"],
+        ] {
+            assert!(!value.as_str().unwrap().contains("Rw0K"));
+        }
+        let ordinary = bridge.redact_sensitive_tool_result(result.clone()).unwrap();
+        assert!(!ordinary.model_output.contains("Rw0K"));
+        result.model_output = result.model_output.replace(encoded, "AA==");
+        let malformed = bridge.redact_read_media_result(&request, result).unwrap();
+        assert!(malformed.is_error);
+        assert!(!malformed.model_output.contains("base64,"));
+    }
+}
+
+#[tokio::test]
+async fn native_media_overflow_is_a_tool_error_and_next_read_runs() {
+    use crate::native_media_input::{
+        READ_MEDIA_TOOL_ID, build_read_media_candidate, tests::fixture,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let (ai, _, mut selection) = fixture(vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID);
+    selection
+        .media_delivery_policy
+        .conversation
+        .image
+        .without_upload_max_bytes = 1;
+    let manager = VulcanToolsManager::new(vec![
+        build_read_media_candidate(ai, selection, None, None).unwrap(),
+    ]);
+    let definitions = manager.resolve_for_execution_mode("Build").definitions;
+    let bridge =
+        VulcanManagedToolRuntimeBridge::new(Arc::new(manager), &definitions, Uuid::nil(), "Build");
+    let image = directory.path().join("test.png");
+    image::RgbImage::new(96, 96).save(&image).unwrap();
+    let pdf = directory.path().join("test.pdf");
+    std::fs::write(&pdf, b"%PDF-1.4").unwrap();
+    for (index, path, expected_error) in [(1, image, true), (2, pdf, false)] {
+        let request = ToolInvocationRequest {
+            request_stream_id: format!("request-{index}"),
+            tool_call_id: format!("call-{index}"),
+            tool_name: READ_MEDIA_TOOL_ID.into(),
+            arguments: json!({"path":path}),
+            argument_parse_error: None,
+            raw_arguments: Default::default(),
+            user_request: Default::default(),
+        };
+        let _identity = install_test_invocation_identity(
+            &bridge,
+            &request,
+            100 + index,
+            200 + index,
+            300 + index,
+        );
+        let result = bridge.execute_tool(&request).await.unwrap();
+        assert_eq!(result.is_error, expected_error, "{}", result.model_output);
+        assert_eq!(result.model_output.contains("base64,"), !expected_error);
+    }
+}
+
 #[derive(Debug)]
 struct HistoryRedactionHost;
 

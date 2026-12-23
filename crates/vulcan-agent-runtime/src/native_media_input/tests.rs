@@ -59,7 +59,7 @@ impl CredentialSecretStore for OfflineSecrets {
 
 /// Resolves a real isolated catalog then freezes its test `profile`; returns runtime, configuration and selection.
 /// 解析真实隔离目录，再冻结测试`profile`；返回运行时、配置及选择。
-fn fixture(
+pub(crate) fn fixture(
     profile: &str,
 ) -> (
     Arc<PublicAiRuntime>,
@@ -844,6 +844,16 @@ async fn native_media_uploaded_history_is_bound_to_original_route_and_lifetime()
             expires_at_unix_millis: u64::MAX,
         }),
     };
+    let redacted = redact_read_media_output(&serde_json::to_string(&envelope).unwrap(), |text| {
+        *text = text.replace("original", "[redacted]");
+    })
+    .unwrap();
+    let preserved = parse_envelope(&redacted).unwrap().unwrap();
+    assert_eq!(preserved.resource.id, envelope.resource.id);
+    assert_eq!(
+        serde_json::to_value(preserved.upload).unwrap(),
+        serde_json::to_value(&envelope.upload).unwrap()
+    );
     for case in [
         "valid",
         "expired",
@@ -888,6 +898,68 @@ async fn native_media_uploaded_history_is_bound_to_original_route_and_lifetime()
 
 /// Rejects wrong MIME/count declarations and inline limits before returning model-visible binary data.
 /// 在返回模型可见二进制数据前拒绝错误MIME、数量声明及内联限制。
+#[tokio::test]
+async fn native_media_compression_obeys_frozen_raw_and_encoded_budgets() {
+    use base64::Engine;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("noise.png");
+    let mut seed = 1u32;
+    image::RgbaImage::from_fn(256, 192, |_, _| {
+        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+        image::Rgba(seed.to_le_bytes())
+    })
+    .save(&path)
+    .unwrap();
+    let source = std::fs::read(&path).unwrap();
+    assert!(source.len() as u64 <= image_conversion::COMPRESSION_MIN_SOURCE_BYTES);
+    let limit = 96 * 1024;
+    for bound in ["provider", "inline", "encoded"] {
+        let (runtime, _, mut selection) = fixture(vulcan_llm_core::OPENAI_RESPONSES_PROFILE_ID);
+        match bound {
+            "provider" => {
+                selection.route.protocol_route.input_resource_constraints =
+                    vec![vulcan_provider_adapters::InputResourceConstraint {
+                        resource_kind: ResourceKind::Image,
+                        accepted_mime_types: vec!["image/png".into()],
+                        max_bytes: Some(limit),
+                        max_count: None,
+                        reference_policy: vulcan_provider_adapters::ResourceReferencePolicy::Any,
+                        upload_channel_refs: vec![],
+                    }]
+            }
+            "inline" => {
+                selection
+                    .media_delivery_policy
+                    .conversation
+                    .image
+                    .without_upload_max_bytes = limit
+            }
+            _ => {
+                selection
+                    .media_delivery_policy
+                    .conversation
+                    .max_total_encoded_bytes =
+                    vulcan_provider_adapters::media_base64_encoded_len(limit).unwrap()
+            }
+        }
+        let result = tool::read_media(runtime, selection, None, None, "s", json!({"path":path}))
+            .await
+            .unwrap();
+        let envelope = parse_envelope(result.model_output.as_str().unwrap())
+            .unwrap()
+            .unwrap();
+        let data = projection::inline_data(&envelope.resource).unwrap();
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .unwrap();
+        assert_eq!(envelope.byte_len, bytes.len() as u64);
+        assert!(envelope.byte_len <= limit, "{bound}");
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert!(image.width() < 256 && image.color().has_alpha());
+        assert_eq!(std::fs::read(&path).unwrap(), source);
+    }
+}
+
 #[tokio::test]
 async fn native_media_reader_enforces_frozen_constraints_and_limits() {
     // The same actual file is admitted or rejected solely by the frozen target contract.

@@ -291,6 +291,39 @@ impl VulcanManagedToolRuntimeBridge {
         Ok(result)
     }
 
+    fn redact_read_media_result(
+        &self,
+        request: &CoreToolInvocationRequest,
+        mut result: CoreToolInvocationResult,
+    ) -> Result<CoreToolInvocationResult, VulcanCoreError> {
+        let filtered = {
+            let values = self
+                .sensitive_tool_output_values
+                .as_ref()
+                .map(|values| values.read())
+                .transpose()
+                .map_err(|_| VulcanCoreError::InvalidState {
+                    message: String::from("Sensitive tool-output filter is unavailable."),
+                })?;
+            let secrets = values.as_deref().map(Vec::as_slice).unwrap_or_default();
+            crate::native_media_input::redact_read_media_output(&result.model_output, |text| {
+                redact_sensitive_text(text, secrets)
+            })
+        };
+        result.model_output = match filtered {
+            Ok(output) => output,
+            Err(error) => {
+                return self.redact_sensitive_tool_result(build_tool_failure_invocation_result(
+                    request, error,
+                ));
+            }
+        };
+        if let Some(host_result) = result.host_result.as_mut() {
+            self.redact_sensitive_value(host_result)?;
+        }
+        Ok(result)
+    }
+
     /// Removes exact host credentials from every string leaf of `value` in place.
     /// 就地从 `value` 的每个字符串叶节点移除精确宿主凭据。
     ///
@@ -1454,6 +1487,12 @@ pub fn persistent_tool_output_from_result(
     }))
 }
 
+fn redact_sensitive_text(text: &mut String, secrets: &[SensitiveToolOutputValue]) {
+    for secret in secrets {
+        *text = text.replace(&secret.value, &secret.replacement);
+    }
+}
+
 /// Redacts exact host credentials from every string leaf of a structured tool result.
 /// 从结构化工具结果的每个字符串叶节点遮蔽精确宿主凭据。
 ///
@@ -1461,11 +1500,7 @@ pub fn persistent_tool_output_from_result(
 /// `value` 就地修改，`secrets` 仅包含引导阶段注册的宿主值。
 fn redact_sensitive_json_strings(value: &mut Value, secrets: &[SensitiveToolOutputValue]) {
     match value {
-        Value::String(text) => {
-            for secret in secrets {
-                *text = text.replace(&secret.value, &secret.replacement);
-            }
-        }
+        Value::String(text) => redact_sensitive_text(text, secrets),
         Value::Array(items) => {
             for item in items {
                 redact_sensitive_json_strings(item, secrets);
@@ -1700,9 +1735,14 @@ impl VulcanToolExecutor for VulcanManagedToolRuntimeBridge {
         }
 
         let stop_receipt = project_shell_job_stop_receipt(definition, request, &result);
-        match self
-            .redact_sensitive_tool_result(canonicalize_tool_invocation_result(request, result))
+        let result = canonicalize_tool_invocation_result(request, result);
+        if definition.descriptor.id == crate::native_media_input::READ_MEDIA_TOOL_ID
+            && definition.descriptor.source == VulcanToolSourceKind::AiHostBinding
+            && !result.is_error
         {
+            return self.redact_read_media_result(request, result);
+        }
+        match self.redact_sensitive_tool_result(result) {
             Err(_) if let Some(receipt) = stop_receipt => Ok(receipt),
             result => result,
         }

@@ -248,6 +248,17 @@ pub async fn compress_file(
     mime: &str,
     targets: CompressionTargets,
 ) -> Result<Option<CompressedImage>, String> {
+    compress_file_for_delivery(path, byte_len, identity, mime, targets, |_, _| Ok(true)).await
+}
+
+pub(crate) async fn compress_file_for_delivery(
+    path: &Path,
+    byte_len: u64,
+    identity: Option<&PreparedMediaSourceIdentity>,
+    mime: &str,
+    targets: CompressionTargets,
+    fits: impl Fn(&str, u64) -> Result<bool, String> + Send + 'static,
+) -> Result<Option<CompressedImage>, String> {
     let Some(format) = compression_format(mime) else {
         return unknown_format(mime, targets);
     };
@@ -257,9 +268,12 @@ pub async fn compress_file(
         return Ok(None);
     }
     let bytes = read_source_snapshot(path, byte_len, identity).await?;
-    tokio::task::spawn_blocking(move || compress_bytes(&bytes, format, targets))
-        .await
-        .map_err(|error| format!("image compression worker failed: {error}"))?
+    let keep_original = targets.original && fits(mime, byte_len)?;
+    tokio::task::spawn_blocking(move || {
+        compress_bytes(&bytes, format, targets, keep_original, fits)
+    })
+    .await
+    .map_err(|error| format!("image compression worker failed: {error}"))?
 }
 
 /// Compresses in-memory `bytes` of exact `mime` for `targets`; blocking, so async callers use a worker thread.
@@ -277,7 +291,7 @@ pub fn compress_image_bytes(
     if targets.original && bytes.len() as u64 > BUFFER_LIMIT_BYTES {
         return Ok(None);
     }
-    compress_bytes(bytes, format, targets)
+    compress_bytes(bytes, format, targets, targets.original, |_, _| Ok(true))
 }
 
 /// Resolves the decoder for exact compression input `mime`, returning none for unregistered formats.
@@ -315,11 +329,13 @@ fn compress_bytes(
     bytes: &[u8],
     format: ImageFormat,
     targets: CompressionTargets,
+    keep_original: bool,
+    fits: impl Fn(&str, u64) -> Result<bool, String>,
 ) -> Result<Option<CompressedImage>, String> {
     let byte_len = bytes.len() as u64;
     // Small native images within the edge bound are kept after reading only their header.
     // 尺寸在上限内的小型原生图片只读取文件头后即保留。
-    if targets.original && byte_len <= COMPRESSION_MIN_SOURCE_BYTES {
+    if keep_original && byte_len <= COMPRESSION_MIN_SOURCE_BYTES {
         let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
         reader.limits(decoder_limits());
         // An unreadable header falls through to decoding, which keeps undecodable natives unchanged.
@@ -339,7 +355,7 @@ fn compress_bytes(
     };
     let source_dimensions = (decoded.width(), decoded.height());
     let downscaled = decoded.width().max(decoded.height()) > COMPRESSION_MAX_EDGE_PX;
-    let image = if downscaled {
+    let mut image = if downscaled {
         decoded.resize(
             COMPRESSION_MAX_EDGE_PX,
             COMPRESSION_MAX_EDGE_PX,
@@ -359,42 +375,62 @@ fn compress_bytes(
     } else {
         return Err("the target accepts neither image/jpeg nor image/png".into());
     };
-    let mut encoded = Vec::new();
-    let writer = BoundedOutputWriter {
-        inner: &mut encoded,
-        written: 0,
-    };
-    if jpeg {
-        DynamicImage::ImageRgb8(image.to_rgb8()).write_with_encoder(
-            image::codecs::jpeg::JpegEncoder::new_with_quality(writer, COMPRESSION_JPEG_QUALITY),
-        )
-    } else {
-        image.write_with_encoder(image::codecs::png::PngEncoder::new(writer))
-    }
-    .map_err(|error| error.to_string())?;
-    let written = encoded.len() as u64;
-    // A native original stays unless downscaling happened or re-encoding saves enough bytes.
-    // 原生原图保持不变，除非已缩小尺寸或重新编码节省足够字节。
-    if targets.original
-        && (written >= byte_len
-            || (!downscaled
-                && written.saturating_mul(100)
-                    > byte_len.saturating_mul(COMPRESSION_MAX_KEPT_PERCENT)))
-    {
-        return Ok(None);
-    }
     let (mime, extension) = if jpeg {
         ("image/jpeg", "jpg")
     } else {
         ("image/png", "png")
     };
-    Ok(Some(CompressedImage {
-        dimensions: (image.width(), image.height()),
-        bytes: encoded,
-        mime,
-        extension,
-        source_dimensions,
-    }))
+    // Recheck the actual encoding against the frozen route; never shrink an already
+    // admissible original just because an optional conversion failed its own budget.
+    // 以实际编码检查冻结路线。可选转码超限时保留合规原图，避免额外降低可读性。
+    const MIN_RETRY_EDGE_PX: u32 = 128;
+    loop {
+        let mut encoded = Vec::new();
+        let writer = BoundedOutputWriter {
+            inner: &mut encoded,
+            written: 0,
+        };
+        if jpeg {
+            DynamicImage::ImageRgb8(image.to_rgb8()).write_with_encoder(
+                image::codecs::jpeg::JpegEncoder::new_with_quality(
+                    writer,
+                    COMPRESSION_JPEG_QUALITY,
+                ),
+            )
+        } else {
+            image.write_with_encoder(image::codecs::png::PngEncoder::new(writer))
+        }
+        .map_err(|error| error.to_string())?;
+        let written = encoded.len() as u64;
+        // A native original stays unless downscaling happened or re-encoding saves enough bytes.
+        // 原生原图保持不变，除非已缩小尺寸或重新编码节省足够字节。
+        if keep_original
+            && (written >= byte_len
+                || (!downscaled
+                    && written.saturating_mul(100)
+                        > byte_len.saturating_mul(COMPRESSION_MAX_KEPT_PERCENT)))
+        {
+            return Ok(None);
+        }
+        if fits(mime, written)? {
+            return Ok(Some(CompressedImage {
+                dimensions: (image.width(), image.height()),
+                bytes: encoded,
+                mime,
+                extension,
+                source_dimensions,
+            }));
+        }
+        if keep_original {
+            return Ok(None);
+        }
+        let edge = image.width().max(image.height());
+        if edge <= MIN_RETRY_EDGE_PX {
+            return Err("Image still exceeds the provider or conversation media limit after compression. Crop the image before retrying.".into());
+        }
+        let next_edge = (edge * 3 / 4).max(MIN_RETRY_EDGE_PX);
+        image = image.resize(next_edge, next_edge, image::imageops::FilterType::Triangle);
+    }
 }
 
 /// Checks native image input against exact frozen `profile`, model modalities and resolved `constraints`.
