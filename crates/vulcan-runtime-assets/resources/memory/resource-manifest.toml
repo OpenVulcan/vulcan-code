@@ -46,8 +46,8 @@ sha256 = "ccf0d20d7b2b343a67806b27cd35a8691d51394cecf37f6709e3a7930eee9e24"
 
 [[files]]
 path = "pii_rules/common.json"
-length = 5143
-sha256 = "d6b833bfec5700dff53e05979845e8e2185250d60bd9761e60e72b7f562c0e23"
+length = 5330
+sha256 = "4e8eedc35d118b5290142ad69069ea77a8670edcbe5c5ec332a6fa1324e5834c"
 
 [[files]]
 path = "pii_rules/da-DK.json"

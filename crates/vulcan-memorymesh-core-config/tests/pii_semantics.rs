@@ -183,6 +183,28 @@ fn bundled_pii_word_boundaries_follow_go_regexp() {
     );
 }
 
+/// Bundled common rules mask Nano (XNO) wallet addresses like the Bitcoin and Ethereum ones.
+/// 内置 common 规则像比特币和以太坊地址一样遮盖 Nano (XNO) 钱包地址。
+#[test]
+fn bundled_pii_masks_nano_addresses() {
+    let snapshot = ConfigRegistry::new()
+        .expect("registry")
+        .register(ConfigBundle::default())
+        .expect("defaults");
+    let scrub = |text: &str| snapshot.pii_scrubber.scrub(text).expect("scrub").text;
+    assert_eq!(
+        scrub("pay nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr3 now"),
+        "pay [NANO_ADDRESS_MASKED] now"
+    );
+    assert_eq!(
+        scrub("old xrb_1111111111111111111111111111111111111111111111111111hifc8npp"),
+        "old [NANO_ADDRESS_MASKED]"
+    );
+    // One character short is not an address.
+    let short = "nano_3t6k35gi95xu6tergt6p69ck76ogmitsa8mnijtpxm9fkcm736xtoncuohr";
+    assert!(!scrub(short).contains("NANO_ADDRESS_MASKED"));
+}
+
 /// ASCII Perl classes do not remove support for Han properties, escaped literals, or UTF-8 text.
 /// ASCII Perl 字符类不会移除汉字属性、转义字面量或 UTF-8 文本支持。
 #[test]
