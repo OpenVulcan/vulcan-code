@@ -148,8 +148,8 @@ pub(crate) fn live_business_hook_state(
         .map_err(|error| error.to_string())?
 }
 
-/// Synchronizes canonical input history into an already live Hook before further preparation.
-/// 在进一步准备前将规范输入历史同步到已活动 Hook。
+/// Restores or synchronizes the published owner before preparing another request.
+/// 在准备下一次请求前恢复或同步已发布的回合所有者。
 /// `handle` and `runtime` identify the same session; no missing owner is fabricated and no event is dispatched.
 /// `handle` 与 `runtime` 标识同一会话；不伪造缺失所有者，也不派发事件。
 pub(crate) fn synchronize_live_business_hook_inputs(
@@ -164,9 +164,10 @@ pub(crate) fn synchronize_live_business_hook_inputs(
     let mut hook = runtime
         .lock_conversation_hooks()
         .map_err(|error| format!("Failed to lock business Hook runtime: {error}"))?;
-    if hook.has_active_turn(handle.session_id()) {
-        hook.restore_business_hook_state(&captured)?;
-    }
+    // A pending interrupt can be the first dispatch after Core restarted. The published
+    // binding owns the turn even when this process has never observed its initial prompt.
+    // 重启后首个调度可能就是插队输入。即使内存中没有首条提示，也要从已发布的绑定恢复原回合。
+    hook.restore_business_hook_state(&captured)?;
     Ok(())
 }
 
@@ -281,7 +282,6 @@ mod tests {
     //! 已准备业务 Hook 归属的真实文件发布测试。
 
     use super::*;
-    use vulcan_agent_runtime::agent_runtime::conversation_hooks::ConversationHookRuntime;
     use vulcan_session_core::v1::{ClientActionId, ClientInputSubmission};
     use vulcan_workspace_store::workspace_store::{
         create_session_v1_storage_fixture, load_session_v1_full, load_session_v1_tail,
@@ -575,8 +575,17 @@ mod tests {
         );
         // Install into a distinct process-local owner using only validated durable binding and queue history.
         // 仅使用已验证可靠绑定与队列历史，安装到独立进程内所有者。
-        let mut cold_hook = ConversationHookRuntime::new();
-        assert!(cold_hook.restore_business_hook_state(&recovery).unwrap());
+        let cold_runtime = crate::tests::test_support::test_agent_runtime_bridge();
+        assert!(
+            !cold_runtime
+                .lock_conversation_hooks()
+                .unwrap()
+                .has_active_turn(session_id)
+        );
+        synchronize_live_business_hook_inputs(&handle, &cold_runtime).unwrap();
+        synchronize_live_business_hook_inputs(&handle, &cold_runtime).unwrap();
+        let mut cold_hook = cold_runtime.lock_conversation_hooks().unwrap();
+        assert!(!cold_hook.restore_business_hook_state(&recovery).unwrap());
         assert_eq!(
             cold_hook.active_turn_id(session_id),
             Some(prepared.turn_id.as_str())

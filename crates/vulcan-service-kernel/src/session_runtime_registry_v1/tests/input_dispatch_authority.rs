@@ -184,6 +184,104 @@ async fn explicit_continue_hook_authority_preserves_original_owner() {
     }
 }
 
+#[tokio::test]
+async fn cold_promoted_input_retains_the_original_owner_until_exactly_one_dispatch() {
+    use crate::session_business_hook::{
+        capture_business_hook_before_dispatch, synchronize_live_business_hook_inputs,
+    };
+    use crate::webui_turn_chaining::publish_waiting_user_inputs;
+    use vulcan_agent_runtime::agent_runtime::conversation_hooks::CanonicalInTurnHookInput;
+    use vulcan_workbench_model::PendingSessionPromptSource;
+    let (_, handle) = recording_handle();
+    let session_id = handle.session_id();
+    handle
+        .submit_root_input(test_client_input("root", "Original work"), 2)
+        .unwrap();
+    let runtime = crate::tests::test_support::test_agent_runtime_bridge();
+    let original = runtime
+        .lock_conversation_hooks()
+        .unwrap()
+        .prepare_user_prompt_hook_requests(
+            session_id,
+            "root",
+            None,
+            "D:/cold-input".into(),
+            PendingSessionPromptSource::UserFollowup,
+            vulcan_hooks::SystemPromptHookPhase::FirstSession,
+            "Original work",
+            &Default::default(),
+            false,
+        );
+    capture_business_hook_before_dispatch(&handle, &runtime, session_id, &original.turn_id)
+        .unwrap();
+    let api = start_request(&handle, ApiPurposeKind::MainGeneration, 3);
+    let queued = handle
+        .enqueue_input(test_client_input("steer", "New direction"), 4)
+        .unwrap()
+        .value;
+    handle
+        .promote_queued_input_to_pending_turn(
+            QueuedInputIdentity {
+                client_action_id: queued.client_action_id,
+                input_id: queued.input_id,
+            },
+            5,
+        )
+        .unwrap();
+    let terminal = complete_request(&handle, api, 6);
+    drop(runtime);
+
+    let cold = crate::tests::test_support::test_agent_runtime_bridge();
+    let revision = handle.read(|doc| doc.durable_revision()).unwrap();
+    for prompt_id in ["first-preparation", "retry-preparation"] {
+        let receipt = publish_waiting_user_inputs(handle.clone(), 7)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(receipt.promoted_input_seqs, terminal.promoted_input_seqs);
+        let authority =
+            pending_in_turn_dispatch_authority_from_v1_handle(&handle, &receipt).unwrap();
+        let inputs = authority
+            .inputs
+            .into_iter()
+            .map(|input| CanonicalInTurnHookInput {
+                client_action_id: input.client_action_id,
+                input_id: input.input_id,
+                input_seq: input.input_seq,
+                text: input.text,
+            })
+            .collect::<Vec<_>>();
+        synchronize_live_business_hook_inputs(&handle, &cold).unwrap();
+        let prepared = cold
+            .lock_conversation_hooks()
+            .unwrap()
+            .prepare_canonical_in_turn_hook_requests(
+                session_id,
+                prompt_id,
+                None,
+                "D:/cold-input".into(),
+                PendingSessionPromptSource::UserInterrupt,
+                vulcan_hooks::SystemPromptHookPhase::SubsequentSession,
+                "New direction",
+                &Default::default(),
+                false,
+                &inputs,
+            )
+            .unwrap();
+        assert_eq!(prepared.turn_id, original.turn_id);
+        assert_eq!(handle.read(|doc| doc.durable_revision()).unwrap(), revision);
+    }
+    let resumed = start_request(&handle, ApiPurposeKind::MainGeneration, 8);
+    complete_request(&handle, resumed, 9);
+    assert!(
+        publish_waiting_user_inputs(handle.clone(), 10)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(pending_in_turn_dispatch_authority_from_v1_handle(&handle, &terminal).is_err());
+}
+
 /// Starts a request of `purpose` using the actual persisted document proof at `now_ms`.
 /// 在 `now_ms` 使用真实持久文档凭据启动 `purpose` 请求。
 /// Returns its physical identity; fixture failures must fail the test.
