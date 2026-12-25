@@ -353,6 +353,7 @@ impl ConversationEventWindowV1Response {
         const PAGE_EVENT_BYTES: usize = 4 * 1024 * 1024;
         let mut bytes = 0usize;
         let mut start = None;
+        let mut contains_turn = false;
         for (index, event) in self.batch.events.iter().enumerate().rev() {
             bytes = bytes
                 .saturating_add(serialized_len(event))
@@ -360,7 +361,13 @@ impl ConversationEventWindowV1Response {
             if bytes > PAGE_EVENT_BYTES && start.is_some() {
                 break;
             }
-            if index > 0
+            // Session-level events after TurnStats belong on the page with the latest turn.
+            // A suffix containing only those events would render as an empty conversation.
+            // 回合统计之后的会话级事件应随最近回合一起返回，单独成页会显示为空会话。
+            contains_turn |= matches!(&event.event, EventBody::TurnStats(_))
+                || self.open_turn_start_seq == Some(event.seq);
+            if contains_turn
+                && index > 0
                 && event.seq.value() <= durable_next_seq
                 && self
                     .open_turn_start_seq
@@ -1773,6 +1780,75 @@ mod tests {
         assert_eq!(response.older_before_seq, Some(current.seq));
         assert_eq!(response.batch.events, vec![current]);
         assert!(response.has_more);
+    }
+
+    /// A closed oversized turn and its trailing session controls must share one page.
+    /// 超大已结束回合与尾部会话控制事件必须同页返回。
+    #[test]
+    fn byte_page_does_not_strand_session_controls_after_an_oversized_turn() {
+        use vulcan_session_core::v1::event::{
+            EventVisibility, ExecutionControlEvent, ExecutionControlKind, TurnOutcome,
+            TurnStatsEvent,
+        };
+        let mut response = golden_window_response();
+        let mut previous = response
+            .batch
+            .events
+            .iter()
+            .find(|event| matches!(event.event, EventBody::UserInput(_)))
+            .unwrap()
+            .clone();
+        let next = |seq: Seq| Seq::try_new(seq.value() + 1).unwrap();
+        let stats = |root: &ConversationEventSummary| {
+            let mut end = root.clone();
+            end.seq = next(root.seq);
+            end.visibility = EventVisibility::UiOnly;
+            end.event = EventBody::TurnStats(TurnStatsEvent {
+                start_seq: root.seq,
+                end_seq: end.seq,
+                outcome: TurnOutcome::Completed,
+                duration_ms: None,
+                buckets: Default::default(),
+            });
+            end
+        };
+        previous.seq = Seq::try_new(1).unwrap();
+        let prior_end = stats(&previous);
+        let mut latest = previous.clone();
+        latest.seq = next(prior_end.seq);
+        latest.turn_id = Some(TurnId::try_new(previous.turn_id.unwrap().value() + 1).unwrap());
+        let end = stats(&latest);
+        let mut control = end.clone();
+        control.turn_id = None;
+        control.seq = next(end.seq);
+        control.visibility = EventVisibility::HostOnly;
+        control.event = EventBody::ExecutionControl(ExecutionControlEvent {
+            control_kind: ExecutionControlKind::Recovered,
+            api_call_id: None,
+            client_action_id: None,
+        });
+        let EventBody::UserInput(input) = &mut latest.event else {
+            unreachable!()
+        };
+        input.text = "x".repeat(6 * 1024 * 1024);
+        let frontier = next(control.seq).value();
+        response.open_turn_id = None;
+        response.open_turn_start_seq = None;
+        response.older_before_seq = None;
+        response.has_more = false;
+        response.batch.events = vec![previous, prior_end, latest, end, control];
+        response.page_by_bytes(frontier);
+        let first = response.batch.events.first().unwrap();
+        assert!(matches!(first.event, EventBody::UserInput(_)));
+        assert_eq!(response.older_before_seq, Some(first.seq));
+        assert!(response.has_more);
+        assert_eq!(response.batch.events.len(), 3);
+        assert_eq!(
+            response.batch.events.last().unwrap().seq.value() + 1,
+            frontier
+        );
+        response.page_by_bytes(frontier);
+        assert_eq!(response.batch.events.len(), 3);
     }
 
     /// Historical pages omit revision fields so they cannot reset live state.
