@@ -31,6 +31,12 @@
       "condition": "len($0) == 42"
     },
     {
+      "name": "NANO_ADDRESS",
+      "pattern": "\\b(?:nano|xrb)_[13][13-9a-km-uw-z]{59}\\b",
+      "replacement": "[NANO_ADDRESS_MASKED]",
+      "condition": "len($0) >= 64"
+    },
+    {
       "name": "JWT_TOKEN",
       "pattern": "\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\b",
       "replacement": "[JWT_TOKEN_MASKED]"
