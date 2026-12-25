@@ -3,6 +3,131 @@
 use super::*;
 
 #[test]
+fn unbound_followup_after_success_survives_reload_without_restarting_the_completed_api()
+-> Result<(), DomainError> {
+    for cause in [
+        "insert",
+        "return",
+        "return_during_api",
+        "compaction",
+        "no_work",
+        "wrong_failure",
+        "already_dispatched",
+    ] {
+        let (mut doc, turn, execution, child) = owned_return_fixture()?;
+        let start = |doc: &mut SessionDocument, purpose, now| {
+            doc.start_api(purpose, ApiRequestSnapshot::new("openai", "gpt-5"), now)
+        };
+        let api = start(&mut doc, ApiPurposeKind::MainGeneration, T0 + 3)?;
+        let tool = doc.start_tool(
+            api,
+            "shell_command",
+            ToolPayload::try_new(serde_json::json!({"command":"write-once"}))?,
+            None,
+            T0 + 4,
+        )?;
+        doc.finish_tool(
+            api,
+            tool,
+            tool_completion(
+                Some(ToolPayload::try_new(serde_json::json!({"exit":0}))?),
+                ToolCallStatus::Completed,
+                T0 + 5,
+            ),
+        )?;
+        let mut child = Some(child);
+        if cause == "return_during_api" {
+            doc.complete_child_task_with_return(execution.clone(), child.take().unwrap(), T0 + 5)?;
+        }
+        complete_ok(&mut doc, api, None, T0 + 6)?;
+        match cause {
+            "return" => {
+                doc.complete_child_task_with_return(
+                    execution.clone(),
+                    child.take().unwrap(),
+                    T0 + 7,
+                )?;
+            }
+            "compaction" => {
+                let compact = start(&mut doc, ApiPurposeKind::Compaction, T0 + 7)?;
+                complete_ok(&mut doc, compact, None, T0 + 8)?;
+            }
+            "no_work" | "return_during_api" => {}
+            _ => {
+                doc.add_pending_in_turn_input(
+                    ClientInputSubmission::new(
+                        ClientActionId::try_new("insert")?,
+                        "next direction",
+                        vec![],
+                    ),
+                    T0 + 7,
+                )?;
+                doc.promote_pending_in_turn_inputs_after_api(T0 + 8)?;
+                if cause == "already_dispatched" {
+                    let next = start(&mut doc, ApiPurposeKind::MainGeneration, T0 + 9)?;
+                    complete_ok(&mut doc, next, None, T0 + 10)?;
+                }
+            }
+        }
+        let reason = if cause == "wrong_failure" {
+            "stream_failed_after_v1_api_terminal"
+        } else {
+            "stream_finished_without_v1_api_terminal"
+        };
+        doc.settle_business_execution_failure(reason, Some("preparation failed"), T0 + 11)?;
+        if let Some(child) = child {
+            doc.complete_child_task_with_return(execution, child, T0 + 12)?;
+        }
+        advance_fixture_durable(&mut doc)?;
+        let mut cold = SessionDocument::from_parts(
+            doc.metadata.clone(),
+            doc.runtime_lock.clone(),
+            doc.compactions.clone(),
+            doc.segment_catalog().to_vec(),
+            doc.events().to_vec(),
+        )?;
+        cold.project_persisted_interruptions()?;
+        let eligible = matches!(
+            cause,
+            "insert" | "return" | "return_during_api" | "compaction"
+        );
+        assert_eq!(cold.open_turn_awaits_continue(), eligible, "{cause}");
+        let request = ContinuationRequest::new(ClientActionId::try_new("resume")?, "", vec![]);
+        let outcome = cold.continue_open_turn(request.clone(), T0 + 13);
+        if !eligible {
+            assert!(matches!(
+                outcome,
+                Err(DomainError::ContinuationNotEligible { .. })
+            ));
+            continue;
+        }
+        assert_eq!(outcome?.into_value().turn_id, turn);
+        assert!(!cold.continue_open_turn(request, T0 + 14)?.changed());
+        assert!(!cold.open_turn_awaits_continue());
+        let next = start(&mut cold, ApiPurposeKind::Continue, T0 + 15)?;
+        assert_ne!(api, next);
+        assert!(cold.pending_subagent_return_dispatch()?.is_none());
+        complete_ok(&mut cold, next, None, T0 + 16)?;
+        assert!(!cold.open_turn_awaits_continue());
+        assert_eq!(
+            cold.events()
+                .iter()
+                .filter(|entry| matches!(&entry.event, EventBody::ToolCall(_)))
+                .count(),
+            1
+        );
+        assert_eq!(
+            cold.events()
+                .iter()
+                .filter(|entry| matches!(&entry.event, EventBody::SubagentReturn(_)))
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn parent_clock_recovery_requires_saved_results_and_keeps_late_child_return()
 -> Result<(), DomainError> {
     for saved in [false, true] {

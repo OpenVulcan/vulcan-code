@@ -63,6 +63,7 @@ export function selectConversationContinueCandidateV1(
   // latestBusinessApiCallId mirrors Core: auxiliary requests cannot grant or revoke business Continue.
   // latestBusinessApiCallId 对齐 Core：辅助请求不能授予或撤销业务 Continue。
   let latestBusinessApiCallId: number | null = null;
+  let businessStart: number | null = null;
   // terminalStats retains only the exact latest business terminal, never an auxiliary terminal.
   // terminalStats 只保留精确的最近业务终态，不采用辅助终态。
   let terminalStats: ApiStatsSummary | null = null;
@@ -73,6 +74,7 @@ export function selectConversationContinueCandidateV1(
       latestApiIsTerminal = false;
       if (isBusinessApiPurpose(summary.event.purpose)) {
         latestBusinessApiCallId = summary.event.api_call_id;
+        businessStart = summary.seq;
         terminalStats = null;
       }
       continue;
@@ -90,7 +92,9 @@ export function selectConversationContinueCandidateV1(
   if (
     !latestApiIsTerminal
     || terminalStats === null
-    || (terminalStats.event.continuation_eligibility !== "allowed" && !savedToolClockFailure(snapshot, terminalStats))
+    || (terminalStats.event.continuation_eligibility !== "allowed"
+      && !savedToolClockFailure(snapshot, terminalStats)
+      && !hasUndispatchedFollowup(snapshot, terminalStats, businessStart))
     || !isTerminalApiStatsStatus(terminalStats.event.status)
   ) {
     return null;
@@ -141,6 +145,43 @@ export function selectConversationContinueCandidateV1(
     api_stats_seq: terminalStats.seq,
     api_stats_event_revision: terminalStats.event_revision,
   };
+}
+
+/** Mirror Core's parent preparation failure check. The new input owns the next API.
+ * 与 Core 的父回合准备失败校验一致。下一条 API 由尚未派发的新输入触发。 */
+function hasUndispatchedFollowup(
+  snapshot: ConversationEventWindowControllerSnapshot,
+  stats: ApiStatsSummary,
+  businessStart: number | null,
+): boolean {
+  if (!snapshot.owner || businessStart === null || stats.event.status !== "completed"
+    || stats.event.end_reason !== "completed_successfully" || stats.event.error) return false;
+  let boundary = businessStart;
+  let pending = false;
+  let failed = false;
+  let paused = false;
+  for (const { seq, turn_id, event } of snapshot.events) {
+    if (event.kind === "collaboration" && event.after_state.kind === "run_control") {
+      const transition = event.after_state.transition;
+      const prefix = `parent-failure:${stats.turn_id}:${snapshot.owner.window_generation}:${boundary}:`;
+      paused = failed && transition.state === "main_only" && transition.operation_id.startsWith(prefix);
+    }
+    if (turn_id !== stats.turn_id) continue;
+    if (event.kind === "tool_call" && (event.output === undefined || event.finished_at_ms === undefined
+      || !["completed", "failed", "cancelled", "stopped"].includes(event.status))) return false;
+    if (seq <= businessStart) continue;
+    if (event.kind === "execution_control" && event.control_kind === "turn_resumed") boundary = seq;
+    if ((event.kind === "user_input" && (event.input_source === "pending_in_turn" || event.input_source === "agent_message"))
+      || event.kind === "subagent_return"
+      || (event.kind === "api_stats" && event.purpose === "compaction" && event.status === "completed")) {
+      pending = true;
+    }
+    if (seq > stats.seq && pending && event.kind === "display_note" && event.notice_kind === "system_error"
+      && event.reason_code === "stream_finished_without_v1_api_terminal" && event.api_call_id === undefined) {
+      failed = true;
+    }
+  }
+  return paused;
 }
 
 /** Core rechecks the exact durable tool batch before admitting recovery.

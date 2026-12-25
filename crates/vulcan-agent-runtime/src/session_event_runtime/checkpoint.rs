@@ -1,8 +1,5 @@
 use super::*;
-use vulcan_context::protocol::{
-    validate_session_conversation_message_identities,
-    validate_session_conversation_record_identities,
-};
+use vulcan_context::runtime_host::{RUNTIME_HOST_RECORD_PREFIX, read_runtime_host_ledger};
 
 /// Replaces canonical context fields while preserving locally projected visible records.
 /// 替换规范上下文字段，同时保留本地投影出的可见记录。
@@ -17,23 +14,36 @@ pub fn apply_checkpoint_conversation_state(
     checkpoint_state: SessionConversationState,
     now: &str,
 ) -> Result<bool, String> {
-    validate_session_conversation_message_identities(&checkpoint_state.messages)
-        .map_err(|error| format!("Invalid checkpoint conversation message identity: {error}"))?;
-    validate_session_conversation_record_identities(&checkpoint_state.records)
-        .map_err(|error| format!("Invalid checkpoint conversation record identity: {error}"))?;
+    // The ledger belongs to the exact message window, including its compacted-out entries.
+    // 宿主账本与消息窗口必须来自同一份快照，包括已压缩移出的条目。
+    read_runtime_host_ledger(&checkpoint_state)?;
+    let retain_window = checkpoint_state.messages.is_empty()
+        && !runtime_state.conversation_state.messages.is_empty()
+        && !checkpoint_state
+            .records
+            .iter()
+            .any(|record| record.id.starts_with(RUNTIME_HOST_RECORD_PREFIX));
     // preserved_records moves out only after every fallible checkpoint identity check has completed.
     // preserved_records 仅在全部可能失败的检查点身份校验完成后移出。
     let mut preserved_records = std::mem::take(&mut runtime_state.conversation_state.records);
+    if !retain_window {
+        preserved_records.retain(|record| !record.id.starts_with(RUNTIME_HOST_RECORD_PREFIX));
+    }
     let visible_records_changed =
         merge_checkpoint_user_records(&mut preserved_records, &checkpoint_state.records);
     // next_conversation_state receives ownership of the incoming canonical snapshot without cloning history.
     // next_conversation_state 直接取得传入规范快照的所有权，不克隆历史。
     let mut next_conversation_state = checkpoint_state;
-    if next_conversation_state.messages.is_empty()
-        && !runtime_state.conversation_state.messages.is_empty()
-    {
+    if retain_window {
         next_conversation_state.messages =
             std::mem::take(&mut runtime_state.conversation_state.messages);
+    } else {
+        preserved_records.extend(
+            next_conversation_state
+                .records
+                .into_iter()
+                .filter(|record| record.id.starts_with(RUNTIME_HOST_RECORD_PREFIX)),
+        );
     }
     next_conversation_state.records = preserved_records;
     // Existing state already satisfies the invariant, while checkpoint identities and cross-state ids were validated above.
@@ -69,7 +79,8 @@ fn merge_checkpoint_user_records(
         .collect::<BTreeSet<_>>();
     let mut admitted_records = Vec::<(usize, SessionConversationRecord)>::new();
     for (index, record) in checkpoint_records.iter().enumerate() {
-        if !record.visible
+        if record.id.starts_with(RUNTIME_HOST_RECORD_PREFIX)
+            || !record.visible
             || record.kind != SessionMessageKind::User
             || record.record_kind != SessionMessageRecordKind::Transcript
             || preserved_ids.contains(record.id.as_str())

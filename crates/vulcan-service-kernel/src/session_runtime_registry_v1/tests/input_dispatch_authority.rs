@@ -192,8 +192,12 @@ async fn cold_promoted_input_retains_the_original_owner_until_exactly_one_dispat
     use crate::webui_turn_chaining::publish_waiting_user_inputs;
     use vulcan_agent_runtime::agent_runtime::conversation_hooks::CanonicalInTurnHookInput;
     use vulcan_workbench_model::PendingSessionPromptSource;
-    let (_, handle) = recording_handle();
-    let session_id = handle.session_id();
+    let directory = tempfile::tempdir().unwrap();
+    let session_id = SessionId::new_v4();
+    let locator =
+        create_session_v1_storage_fixture(directory.path(), &session_id.to_string(), 1).unwrap();
+    let loaded = load_session_v1_full(&locator).unwrap();
+    let handle = SessionHandle::new(session_id, locator.clone(), loaded.document);
     handle
         .submit_root_input(test_client_input("root", "Original work"), 2)
         .unwrap();
@@ -230,6 +234,9 @@ async fn cold_promoted_input_retains_the_original_owner_until_exactly_one_dispat
         .unwrap();
     let terminal = complete_request(&handle, api, 6);
     drop(runtime);
+    drop(handle);
+    let loaded = load_session_v1_full(&locator).unwrap();
+    let handle = SessionHandle::new(session_id, locator, loaded.document);
 
     let cold = crate::tests::test_support::test_agent_runtime_bridge();
     let revision = handle.read(|doc| doc.durable_revision()).unwrap();
@@ -239,6 +246,22 @@ async fn cold_promoted_input_retains_the_original_owner_until_exactly_one_dispat
             .unwrap()
             .unwrap();
         assert_eq!(receipt.promoted_input_seqs, terminal.promoted_input_seqs);
+        let projection = handle.capture_controller_projection_snapshot().unwrap();
+        let state = crate::agent_stream::provider_v1_sink::provider_projection_controller_state(
+            &projection,
+        )
+        .unwrap();
+        let texts = state
+            .messages
+            .iter()
+            .filter_map(|message| match &message.payload {
+                vulcan_context::SessionConversationPayload::UserText { text, .. } => {
+                    Some(text.as_str())
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["Original work", "New direction"]);
         let authority =
             pending_in_turn_dispatch_authority_from_v1_handle(&handle, &receipt).unwrap();
         let inputs = authority

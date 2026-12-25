@@ -3743,6 +3743,9 @@ async fn service_start_conversation_execution(
             // Visible transcript rows remain a separate workspace projection; V1 replaces only logical messages.
             // 可见转录记录仍属独立工作区投影；V1 只替换逻辑消息。
             projected_state.records = std::mem::take(&mut runtime_state.conversation_state.records);
+            // V1 rebuilds the messages. Old runtime-host records belong to the discarded window.
+            // V1 已重建消息，旧窗口的宿主记录不能沿用。
+            projected_state.records.retain(|record| !record.id.starts_with(vulcan_context::runtime_host::RUNTIME_HOST_RECORD_PREFIX));
             runtime_state.conversation_state = projected_state;
             Some(canonical_user_message_id)
         } else {

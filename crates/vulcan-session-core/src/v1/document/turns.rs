@@ -745,6 +745,89 @@ impl SessionDocument {
         None
     }
 
+    // A preparation failure can pause a parent after a successful API. Only the newer unclaimed
+    // work may be dispatched. The completed API and its durable tools remain history.
+    // 成功请求之后的准备失败可能暂停父回合。只派发尚未领取的后续工作，已完成的请求和工具保留在历史中。
+    fn has_undispatched_followup(
+        &self,
+        turn_id: TurnId,
+        started_seq: Seq,
+        terminal: &ConversationEvent,
+        stats: &ApiStatsEvent,
+        pause_seq: Seq,
+    ) -> bool {
+        if stats.status != ApiCallStatus::Completed
+            || stats.end_reason != Some(ApiEndReason::CompletedSuccessfully)
+            || stats.error.is_some()
+            || !self.parent_failure_paused(turn_id)
+        {
+            return false;
+        }
+        let mut pending = false;
+        let mut failed_before_api = false;
+        let Some(turn) = self
+            .active_turn
+            .as_ref()
+            .filter(|turn| !turn.closed && turn.turn_id == turn_id)
+        else {
+            return false;
+        };
+        for event in self
+            .events
+            .iter()
+            .rev()
+            .take_while(|event| event.seq >= turn.start_seq)
+        {
+            if event.turn_id != Some(turn_id) {
+                continue;
+            }
+            if let EventBody::ToolCall(tool) = &event.event
+                && (!matches!(
+                    tool.status,
+                    ToolCallStatus::Completed
+                        | ToolCallStatus::Failed
+                        | ToolCallStatus::Cancelled
+                        | ToolCallStatus::Stopped
+                ) || tool.output.is_none()
+                    || tool.finished_at_ms.is_none())
+            {
+                return false;
+            }
+            // The dispatched input is frozen at ApiStarted. A child may finish during that API.
+            // ApiStarted 已冻结本次输入。子代理可能在该请求运行期间完成。
+            if event.seq <= started_seq || event.seq >= pause_seq {
+                continue;
+            }
+            match &event.event {
+                EventBody::DisplayNote(note)
+                    if event.seq > terminal.seq
+                        && note.reason_code == "stream_finished_without_v1_api_terminal"
+                        && note.api_call_id.is_none()
+                        && note.notice_kind == crate::v1::event::DisplayNoticeKind::SystemError =>
+                {
+                    failed_before_api = true;
+                }
+                EventBody::UserInput(input)
+                    if matches!(
+                        input.input_source,
+                        UserInputSource::PendingInTurn | UserInputSource::AgentMessage
+                    ) =>
+                {
+                    pending |= failed_before_api
+                }
+                EventBody::SubagentReturn(_) => pending |= failed_before_api,
+                EventBody::ApiStats(aux)
+                    if aux.purpose == ApiPurposeKind::Compaction
+                        && aux.status == ApiCallStatus::Completed =>
+                {
+                    pending |= failed_before_api
+                }
+                _ => {}
+            }
+        }
+        pending
+    }
+
     /// Validates that the latest business API terminal permits an explicit Continue.
     /// 校验最近一次业务 API 终态允许显式继续。
     fn validate_continuation_eligibility(&self, turn_id: TurnId) -> Result<(), DomainError> {
@@ -827,6 +910,15 @@ impl SessionDocument {
         // 父回合暂停仅保留结果交付权，不能覆盖传输层的重放安全判定。
         if terminal.continuation_eligibility == ContinuationEligibility::Allowed
             || self.saved_clock_tools(terminal_event, terminal).is_some()
+            || stop_seq.is_some_and(|pause| {
+                self.has_undispatched_followup(
+                    turn_id,
+                    latest_started.seq,
+                    terminal_event,
+                    terminal,
+                    pause,
+                )
+            })
         {
             Ok(())
         } else {

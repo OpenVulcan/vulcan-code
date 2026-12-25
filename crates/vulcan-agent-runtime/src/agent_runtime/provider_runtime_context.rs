@@ -1779,6 +1779,55 @@ mod tests {
     /// Verifies host identity metadata survives the real record compactor and both snapshot bridges.
     /// 验证宿主身份元数据经过真实记录压缩器和双向快照桥后仍完整保留。
     #[test]
+    fn runtime_host_checkpoints_replace_the_ledger_with_the_window_atomically() {
+        use crate::agent_runtime::provider_request_bridge_conversation::{
+            build_core_conversation_snapshot, core_snapshot_to_session_conversation_state,
+        };
+        use crate::session_event_runtime::apply_checkpoint_conversation_state;
+        use vulcan_context::runtime_host::read_runtime_host_ledger;
+
+        let mut runtime = vulcan_workbench_model::SessionRuntimeStateEntry::default();
+        for source in ["before", "after"] {
+            let candidate = host_candidate(source, "directive", None, None, false);
+            let mut snapshot = CoreConversationSnapshot::default();
+            synchronize_runtime_host_events(&mut snapshot, std::slice::from_ref(&candidate), None)
+                .unwrap();
+            let state = core_snapshot_to_session_conversation_state(&snapshot).unwrap();
+            let bridged = build_core_conversation_snapshot(&state).unwrap();
+            for checkpoint in [state.clone(), state.clone(), Default::default()] {
+                apply_checkpoint_conversation_state(&mut runtime, checkpoint, "1001").unwrap();
+                assert_eq!(
+                    read_runtime_host_ledger(&runtime.conversation_state)
+                        .unwrap()
+                        .len(),
+                    1
+                );
+                let mut rebuilt =
+                    build_core_conversation_snapshot(&runtime.conversation_state).unwrap();
+                synchronize_runtime_host_events(
+                    &mut rebuilt,
+                    std::slice::from_ref(&candidate),
+                    None,
+                )
+                .unwrap();
+                assert_eq!(
+                    serde_json::to_value(rebuilt).unwrap(),
+                    serde_json::to_value(&bridged).unwrap()
+                );
+            }
+            let before = serde_json::to_value(&runtime.conversation_state).unwrap();
+            let mut orphan = state;
+            orphan.records.clear();
+            assert!(apply_checkpoint_conversation_state(&mut runtime, orphan, "1002").is_err());
+            assert_eq!(
+                serde_json::to_value(&runtime.conversation_state).unwrap(),
+                before
+            );
+            assert_eq!(runtime.updated_at, "1001");
+        }
+    }
+
+    #[test]
     fn runtime_host_events_survive_record_compaction_and_replay() {
         use crate::agent_runtime::provider_request_bridge_conversation::{
             build_core_conversation_snapshot, core_snapshot_to_session_conversation_state,
@@ -1801,6 +1850,7 @@ mod tests {
         .expect("initial core bridge");
         let before = serde_json::to_value(&snapshot).expect("snapshot serializes");
 
+        let mut runtime = vulcan_workbench_model::SessionRuntimeStateEntry::default();
         for _ in 0..2 {
             // Child compaction converts snapshots, compacts records, and restores the core state.
             // 子代理压缩先转换快照，再压缩记录，最后还原核心状态。
@@ -1812,7 +1862,14 @@ mod tests {
                 vulcan_context::ContextCompactionPolicy::default(),
                 |value| Some(value.clone()),
             );
-            snapshot = build_core_conversation_snapshot(&state).expect("to core");
+            crate::session_event_runtime::apply_checkpoint_conversation_state(
+                &mut runtime,
+                state,
+                "1001",
+            )
+            .expect("checkpoint must retain the compacted ledger");
+            snapshot =
+                build_core_conversation_snapshot(&runtime.conversation_state).expect("to core");
             synchronize_runtime_host_events(&mut snapshot, &candidates, None)
                 .expect("compacted host events must remain replayable");
             assert_eq!(serde_json::to_value(&snapshot).unwrap(), before);

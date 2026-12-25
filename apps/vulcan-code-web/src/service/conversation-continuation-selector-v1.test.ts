@@ -108,6 +108,56 @@ function snapshot(
 }
 
 describe("V1 conversation continuation selector", () => {
+  it("allows one unclaimed follow-up after a pre-dispatch failure, never a replay of the previous API", () => {
+    const started = summary(1, apiStarted(11));
+    const stats = summary(3, apiStats(11, "forbidden", "completed"));
+    const insert = summary(4, {
+      kind: "user_input", input_source: "pending_in_turn", input_id: 17,
+      client_action_id: "insert" as ClientActionId, text: "next task",
+    });
+    const child = summary(5, {
+      kind: "subagent_return", child_segment_generation: 1, child_root_action_id: "root",
+      child_session_id: "child", child_task_id: "task", content: "done", source_assistant_text_seq: 4,
+      source_from_seq: 4, source_to_seq: 4, child_turn_stats_seq: 6,
+    });
+    const failure = summary(6, {
+      kind: "display_note", notice_kind: "system_error", severity: "error",
+      reason_code: "stream_finished_without_v1_api_terminal",
+    });
+    const operation_id = `parent-failure:${OPEN_TURN_ID}:1:1:settlement`;
+    const pause = {
+      ...summary(7, {
+        kind: "collaboration", version: 1, operation_id, event_kind: "run_control_changed",
+        after_state: { kind: "run_control", transition: { operation_id, state: "main_only", changed_at_ms: 7 } },
+      }),
+      turn_id: null,
+    };
+    const compact = [
+      summary(4, apiStarted(12, "compaction")),
+      summary(5, apiStats(12, "forbidden", "completed", "completed_successfully", "compaction")),
+    ];
+    const interleaved = [started, { ...child, seq: 2 }, stats, failure, pause];
+    expect(selectConversationContinueCandidateV1(snapshot(interleaved))?.api_call_id).toBe(11);
+    for (const pending of [[insert], [child], compact]) {
+      const events = [started, stats, ...pending, failure, pause];
+      expect(selectConversationContinueCandidateV1(snapshot(events))?.api_call_id).toBe(11);
+      expect(selectConversationContinueCandidateV1(snapshot(events, { windowGeneration: 2 }))).toBeNull();
+      expect(selectConversationContinueCandidateV1(snapshot([...events, summary(8, apiStarted(13))]))).toBeNull();
+      const resumed = summary(8, { kind: "execution_control", control_kind: "turn_resumed" });
+      expect(selectConversationContinueCandidateV1(snapshot([...events, resumed]))).toBeNull();
+    }
+    const incomplete = summary(2, {
+      kind: "tool_call", api_call_id: 11, tool_call_id: 15, tool_name: "shell_command",
+      request_stream_id: "call", input: {}, status: "interrupted",
+    });
+    for (const events of [
+      [started, stats, failure, pause, { ...child, seq: 8 }],
+      [started, stats, insert, pause],
+      [started, incomplete, stats, insert, failure, pause],
+      [started, summary(3, apiStats(11, "forbidden", "failed", "provider_error")), insert, failure, pause],
+    ]) expect(selectConversationContinueCandidateV1(snapshot(events))).toBeNull();
+  });
+
   it("offers explicit recovery only for a saved tool batch and the matching legacy clock failure", () => {
     const started = summary(1, apiStarted(3));
     const tool = summary(2, {

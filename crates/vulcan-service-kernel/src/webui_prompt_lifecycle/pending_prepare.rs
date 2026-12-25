@@ -683,10 +683,8 @@ impl ExactPendingPromptDispatch {
 /// Replaces the session's controller history with the authoritative V1 projection before a new API group.
 /// 在新的 API 组开始前，用权威 V1 投影替换会话的控制器历史。
 ///
-/// A settled checkpoint keeps runtime-host messages but not their ledger records, so a launch that reused
-/// that in-memory history would fail ledger validation; V1 holds the complete logical history instead.
-/// 已结算的检查点保留运行时宿主消息但不保留其账本记录，沿用该内存历史的启动会在账本校验时失败；
-/// 完整逻辑历史由 V1 持有。
+/// A checkpoint can predate an insertion, a child return or compaction. Only V1 owns the next window.
+/// 检查点可能早于插队、子代理回流或压缩。下一次请求的窗口由 V1 持有。
 ///
 /// `canonical_user_input_seq` names the admitted input owning this Turn, when there is one.
 /// `canonical_user_input_seq` 在存在时指明持有本回合的已准入输入。
@@ -1532,21 +1530,16 @@ pub(super) async fn prepare_webui_pending_prompt(
                 ));
             }
         }
-        // Same-Turn continuations keep the open Turn's live state; every other launch starts from V1.
-        // 同回合续跑保留开放回合的实时状态；其他启动一律从 V1 开始。
-        if !matches!(
-            exact_dispatch,
-            ExactPendingPromptDispatch::PendingInTurn { .. }
-        ) {
-            let handle = registered_session_v1_handle_from_state(state, session_id)?;
-            prompt_turn_begin_input.existing_canonical_user_message_id =
-                replace_controller_state_from_v1(
-                    &mut workspace_snapshot,
-                    handle.as_ref(),
-                    session_id,
-                    exact_dispatch.canonical_user_input_seq(),
-                )?;
-        }
+        // Keep the original Hook owner, but project even same-turn insertions from the committed window.
+        // 保留原回合 Hook 所有者，同回合插队也从已提交窗口投影。
+        let handle = registered_session_v1_handle_from_state(state, session_id)?;
+        prompt_turn_begin_input.existing_canonical_user_message_id =
+            replace_controller_state_from_v1(
+                &mut workspace_snapshot,
+                handle.as_ref(),
+                session_id,
+                exact_dispatch.canonical_user_input_seq(),
+            )?;
         // The retained submission reservation serializes this admission without holding outer locks over I/O.
         // 保留的提交预留串行化本次准入，无须跨 I/O 持有外层锁。
         let mut hook_runtime = entry_agent_runtime
@@ -1574,7 +1567,6 @@ pub(super) async fn prepare_webui_pending_prompt(
             )?
         };
         drop(hook_runtime);
-        let handle = registered_session_v1_handle_from_state(state, session_id)?;
         crate::session_business_hook::publish_prepared_business_hook(
             handle.as_ref(),
             &entry_agent_runtime,
